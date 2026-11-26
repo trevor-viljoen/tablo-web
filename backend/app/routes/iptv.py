@@ -62,6 +62,20 @@ async def _build_epg() -> bytes:
                     SubElement(prog, "desc").text = air["description"]
                 for genre in (air.get("genres") or []):
                     SubElement(prog, "category").text = genre
+                sub = air.get("episode_title") or start_dt.strftime("%b %d, %Y %I:%M %p")
+                SubElement(prog, "sub-title").text = str(sub)
+                added_ep = False
+                try:
+                    s = int(air.get("season_number") or air.get("season"))
+                    e = int(air.get("episode_number") or air.get("episode"))
+                    ep_num = SubElement(prog, "episode-num", system="xmltv_ns")
+                    ep_num.text = f"{max(0, s - 1)}.{max(0, e - 1)}.0"
+                    added_ep = True
+                except (TypeError, ValueError):
+                    pass
+                if not added_ep:
+                    ep_num = SubElement(prog, "episode-num", system="onscreen")
+                    ep_num.text = start_dt.strftime("S%Y E%m%d%H%M")
             except Exception:
                 continue
 
