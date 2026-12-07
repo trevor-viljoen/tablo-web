@@ -60,8 +60,36 @@ async def _build_epg() -> bytes:
                 SubElement(prog, "title").text = air.get("title") or "Unknown"
                 if air.get("description"):
                     SubElement(prog, "desc").text = air["description"]
-                for genre in (air.get("genres") or []):
+                genres = list(air.get("genres") or [])
+                kind_lower = (air.get("kind") or "").lower()
+                is_movie = "movie" in kind_lower or any(g.lower() == "movie" for g in genres)
+                is_sports = "sport" in kind_lower or any("sport" in g.lower() for g in genres)
+                if is_movie and not any(g.lower() == "movie" for g in genres):
+                    genres.insert(0, "Movie")
+                if is_sports and not any(g.lower() == "sports" for g in genres):
+                    genres.insert(0, "Sports")
+                for genre in genres:
                     SubElement(prog, "category").text = genre
+                if is_movie:
+                    if air.get("release_year"):
+                        SubElement(prog, "date").text = str(air["release_year"])
+                else:
+                    local_dt = start_dt.astimezone()
+                    sub = air.get("episode_title") or local_dt.strftime("%b %d, %Y %I:%M %p")
+                    SubElement(prog, "sub-title").text = str(sub)
+                    added_ep = False
+                    try:
+                        s = int(air.get("season_number") or air.get("season"))
+                        e = int(air.get("episode_number") or air.get("episode"))
+                        if s > 0 and e > 0:
+                            ep_num = SubElement(prog, "episode-num", system="xmltv_ns")
+                            ep_num.text = f"{s - 1}.{e - 1}.0"
+                            added_ep = True
+                    except (TypeError, ValueError):
+                        pass
+                    if not added_ep:
+                        ep_num = SubElement(prog, "episode-num", system="onscreen")
+                        ep_num.text = local_dt.strftime("S%Y E%m%d%H%M")
             except Exception:
                 continue
 

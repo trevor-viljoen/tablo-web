@@ -640,13 +640,23 @@ class AppState:
             c_path = ad.get("channel_path")
             if not c_path:
                 continue
+            ep = a.get("episode") or {}
+            ma = a.get("movie_airing") or {}
+            ev = a.get("event") or {}
+            is_local_movie = bool(a.get("movie_path") or ma)
+            is_local_sport = bool(a.get("sport_path") or ev)
+            kind = "movie" if is_local_movie else ("sports" if is_local_sport else ad.get("event_type"))
             channel_to_airings.setdefault(c_path, []).append({
                 "title": ad.get("show_title"),
-                "description": a.get("episode", {}).get("description") or a.get("series", {}).get("description"),
+                "description": ep.get("description") or ev.get("description") or a.get("series", {}).get("description"),
                 "start": ad.get("datetime"),
                 "duration": ad.get("duration"),
                 "genres": ad.get("genres") or [],
-                "kind": ad.get("event_type"),
+                "kind": kind,
+                "release_year": ma.get("release_year"),
+                "episode_title": ep.get("title") or ev.get("title"),
+                "season_number": ep.get("season_number") if (ep.get("season_number") or 0) > 0 else None,
+                "episode_number": ep.get("number") if (ep.get("number") or 0) > 0 else None,
             })
 
         result = logo_map, path_to_ident, channel_to_airings, cloud_airing_map_local
