@@ -35,9 +35,12 @@ async def _build_epg() -> bytes:
     for ch in grid:
         ch_id = _ch_id(ch)
         ch_el = SubElement(tv, "channel", id=ch_id)
-        SubElement(ch_el, "display-name").text = ch["display_name"]
+        # Primary name is the network/diginet (NBC, ANTENNA, …); the raw call-sign
+        # name ("4.1 KFORDT1") is kept as a later alias so guide matching still works.
+        clean_name = ch.get("network") or ch.get("call_sign") or ch["display_name"]
+        SubElement(ch_el, "display-name").text = clean_name
         SubElement(ch_el, "display-name").text = ch_id
-        SubElement(ch_el, "display-name").text = ch.get("network") or ch["display_name"]
+        SubElement(ch_el, "display-name").text = ch["display_name"]
         if ch.get("logo_url"):
             SubElement(ch_el, "icon", src=ch["logo_url"])
 
@@ -214,7 +217,7 @@ async def hdhr_lineup(request: Request):
     return [
         {
             "GuideNumber": f"{ch.major}.{ch.minor}" if ch.major > 0 else ch.call_sign,
-            "GuideName": ch.display_name or ch.network,
+            "GuideName": ch.network or ch.call_sign or ch.display_name,
             "URL": f"{base}/api/iptv/live/{ch.identifier}",
         }
         for ch in channels
