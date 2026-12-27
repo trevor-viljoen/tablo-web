@@ -120,6 +120,17 @@ tablo-web exposes an HDHomeRun-compatible tuner interface so Plex and Jellyfin c
 - Credentials (email/password) are stored locally in a `data/config.json` volume and are only used for authentication with the Tablo cloud API.
 - Live streams are proxied and transcoded locally on your server.
 
+> ⚠️ **Do not expose tablo-web to the internet.** It is designed to run on a
+> trusted LAN only. The HTTP API has **no client-side authentication** — any
+> client that can reach the port can list channels, stream live TV, pull the
+> full guide, and fetch program artwork. The server also proxies requests to
+> your Tablo (which itself has no auth on the local network), so an exposed
+> instance effectively hands your Tablo to anyone on the internet. If you need
+> remote access, put it behind a VPN (e.g. WireGuard/Tailscale) or an
+> authenticating reverse proxy — **never** port-forward `7070` (or the backend
+> port) directly. See [#7](https://github.com/trevor-viljoen/tablo-web/issues/7)
+> for hardening progress.
+
 ---
 
 ## Reporting Bugs

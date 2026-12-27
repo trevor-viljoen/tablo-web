@@ -26,3 +26,18 @@ dist/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+
+# AI assistant local state (never commit — may contain local context/plans)
+.claude/
+.gemini/
+.aider*
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
