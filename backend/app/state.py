@@ -647,6 +647,9 @@ class AppState:
                 "duration": ad.get("duration"),
                 "genres": ad.get("genres") or [],
                 "kind": ad.get("event_type"),
+                # Parent series/movie object path; the EPG resolves artwork from
+                # it lazily (image_ids live on that object, not on the airing).
+                "art_path": a.get("series_path") or a.get("movie_path"),
             })
 
         result = logo_map, path_to_ident, channel_to_airings, cloud_airing_map_local

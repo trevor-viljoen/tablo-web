@@ -4,10 +4,11 @@ import asyncio
 import subprocess
 import time
 from datetime import datetime, timedelta
+from urllib.parse import quote, urlparse
 from xml.etree.ElementTree import Element, SubElement, tostring
 
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import RedirectResponse, Response, StreamingResponse
 
 from ..state import state
 
@@ -16,11 +17,22 @@ router = APIRouter(prefix="/api/iptv", tags=["iptv"])
 # EPG cache — generated once, refreshed in background every 15 minutes
 _epg_cache: bytes = b""
 _epg_cache_time: float = 0.0
+_epg_cache_base: str = ""
 _epg_lock = asyncio.Lock()
 _EPG_TTL = 14400  # seconds — 4 hours (EPG build fetches ~15k airings, worth keeping longer)
 
+# Program-artwork resolver cache: parent object path -> (image_id | None, monotonic ts).
+# image_ids live on the series/movie object, not the airing, so the EPG embeds a
+# lazy /art?p=<parent_path> URL per programme and resolves it only when Jellyfin
+# actually fetches that program's image.
+_art_cache: dict[str, tuple[int | None, float]] = {}
+_ART_TTL = 86400  # seconds — 24h; series/movie artwork is effectively static
+# Tablo serves images over an unauthenticated port that 302-redirects to the
+# backing JPEG; the signed API lives on a different port (local_url).
+_TABLO_IMAGE_PORT = 8887
 
-async def _build_epg() -> bytes:
+
+async def _build_epg(base: str) -> bytes:
     grid = await state.get_epg_guide()
 
     tv = Element("tv", attrib={
@@ -65,6 +77,14 @@ async def _build_epg() -> bytes:
                     SubElement(prog, "desc").text = air["description"]
                 for genre in (air.get("genres") or []):
                     SubElement(prog, "category").text = genre
+                # Lazy artwork: Jellyfin resolves this only for programmes it
+                # displays, so the 15k-airing build stays cheap.
+                art_path = air.get("art_path")
+                if art_path:
+                    SubElement(
+                        prog, "icon",
+                        src=f"{base}/api/iptv/art?p={quote(art_path, safe='')}",
+                    )
             except Exception:
                 continue
 
@@ -75,20 +95,26 @@ async def _build_epg() -> bytes:
     )
 
 
-async def _get_epg_cached() -> bytes:
-    global _epg_cache, _epg_cache_time
+async def _get_epg_cached(base: str) -> bytes:
+    global _epg_cache, _epg_cache_time, _epg_cache_base
     now = time.monotonic()
 
-    if _epg_cache and now - _epg_cache_time < _EPG_TTL:
+    fresh = _epg_cache and now - _epg_cache_time < _EPG_TTL and _epg_cache_base == base
+    if fresh:
         return _epg_cache
 
     async with _epg_lock:
         # Re-check after acquiring lock
-        if _epg_cache and time.monotonic() - _epg_cache_time < _EPG_TTL:
+        if _epg_cache and time.monotonic() - _epg_cache_time < _EPG_TTL and _epg_cache_base == base:
             return _epg_cache
-        _epg_cache = await _build_epg()
+        _epg_cache = await _build_epg(base)
         _epg_cache_time = time.monotonic()
+        _epg_cache_base = base
         return _epg_cache
+
+
+def _base_url(request: Request) -> str:
+    return str(request.base_url).rstrip("/")
 
 
 @router.get("/playlist.m3u")
@@ -135,12 +161,53 @@ async def m3u_playlist(request: Request):
 
 
 @router.get("/epg.xml")
-async def epg_xml():
+async def epg_xml(request: Request):
     """XMLTV EPG for Plex / Jellyfin — cached, refreshes every 15 minutes."""
     if not state.is_authenticated:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    xml_body = await _get_epg_cached()
+    xml_body = await _get_epg_cached(_base_url(request))
     return Response(content=xml_body, media_type="application/xml")
+
+
+@router.get("/art")
+async def program_art(p: str = Query(...)):
+    """Resolve a program's artwork lazily.
+
+    ``p`` is a Tablo series/movie object path (e.g. ``/guide/series/123``).
+    The image_id lives on that object; we fetch it (cached 24h) and 302 to the
+    Tablo's unauthenticated image port, which Jellyfin can reach on the LAN.
+    """
+    if not state.is_authenticated:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not p.startswith("/guide/") or "://" in p:
+        raise HTTPException(status_code=400, detail="Invalid path")
+
+    now = time.monotonic()
+    cached = _art_cache.get(p)
+    if cached and now - cached[1] < _ART_TTL:
+        image_id = cached[0]
+    else:
+        image_id = None
+        try:
+            obj = await state.request_device("GET", p)
+            node = obj.get("movie") or obj.get("series") or {}
+            for key in ("cover_image", "thumbnail_image", "background_image"):
+                img = node.get(key) or {}
+                if img.get("image_id"):
+                    image_id = img["image_id"]
+                    break
+        except Exception:
+            image_id = None
+        _art_cache[p] = (image_id, now)
+
+    if not image_id or state.active_device is None:
+        raise HTTPException(status_code=404, detail="No artwork")
+
+    host = urlparse(state.active_device.local_url).hostname
+    return RedirectResponse(
+        f"http://{host}:{_TABLO_IMAGE_PORT}/images/{image_id}",
+        status_code=302,
+    )
 
 
 async def _tuner_count() -> int:
@@ -163,10 +230,10 @@ async def hdhr_discover(request: Request):
     """HDHomeRun device discovery — Plex probes this to identify the tuner."""
     if not state.is_authenticated:
         raise HTTPException(status_code=401, detail="Not authenticated")
+    base = str(request.base_url).rstrip("/")
     # Start EPG pre-warm early so it's ready by the time Plex asks for it
     if not _epg_cache:
-        asyncio.create_task(_get_epg_cached())
-    base = str(request.base_url).rstrip("/")
+        asyncio.create_task(_get_epg_cached(base))
     return {
         "FriendlyName": "Tablo",
         "Manufacturer": "Tablo Network",
@@ -210,10 +277,10 @@ async def hdhr_lineup(request: Request):
     """HDHomeRun channel lineup — Plex uses this to build its channel list."""
     if not state.is_authenticated:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    # Pre-warm the EPG cache in the background so it's ready when Plex asks next
-    asyncio.create_task(_get_epg_cached())
-    channels = await state.channels()
     base = str(request.base_url).rstrip("/")
+    # Pre-warm the EPG cache in the background so it's ready when Plex asks next
+    asyncio.create_task(_get_epg_cached(base))
+    channels = await state.channels()
     return [
         {
             "GuideNumber": f"{ch.major}.{ch.minor}" if ch.major > 0 else ch.call_sign,
