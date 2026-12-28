@@ -9,7 +9,7 @@ from tablo_api.models import TabloDevice, TabloStream
 
 from app import state as state_module
 from app.routes import stream as stream_routes
-from app.state import STREAM_IDLE_TIMEOUT, AppState
+from app.state import STREAM_CHECK_INTERVAL, STREAM_IDLE_TIMEOUT, AppState
 
 
 @pytest.fixture
@@ -87,10 +87,20 @@ async def test_failed_renewal_is_retried_and_never_logs_the_token(tablo, caplog)
     tablo.fail = True
 
     await tablo.check_streams()
-    await tablo.check_streams()
-
-    assert len(tablo.calls) == 2
     assert "HTTP 500" in caplog.text
+    await tablo.check_streams()
+    assert len(tablo.calls) == 1
+
+    for _ in range(360):  # an hour of checks, ten seconds apart
+        sess.renewed_at -= STREAM_CHECK_INTERVAL
+        await tablo.check_streams()
+    assert 20 < len(tablo.calls) < 40
+    assert caplog.text.count("Could not renew") == 1
+
+    tablo.fail = False
+    sess.renewed_at -= 3600
+    await tablo.check_streams()
+    assert sess.failed_renewals == 0
     assert "tok1" not in "".join(r.getMessage() for r in caplog.records if r.name == "app.state")
 
 

@@ -61,6 +61,7 @@ class StreamSession:
         self._restarts = 0
         self.work_dir: Path | None = None
         self.last_used = self.renewed_at = time.monotonic()
+        self.failed_renewals = 0
 
     def touch(self) -> None:
         """Record that a viewer is still reading this stream."""
@@ -85,8 +86,12 @@ class StreamSession:
         interval = self.stream.keepalive or 0
         if not self.stream.token or interval <= 0:
             return False
-        # Halfway through leaves time to retry before the Tablo gives up on it
-        return time.monotonic() - self.renewed_at >= interval / 2
+        # Halfway through leaves time to retry before the Tablo gives up on it.
+        # Retries wait longer each time, as some Tablos may never accept this.
+        wait = interval / 2
+        for attempt in range(self.failed_renewals):
+            wait += min(STREAM_CHECK_INTERVAL * 2**attempt, interval)
+        return time.monotonic() - self.renewed_at >= wait
 
 
 def _stop_process(proc: subprocess.Popen) -> None:
@@ -358,8 +363,12 @@ class AppState:
                 sess.device, "POST", f"/player/sessions/{sess.stream.token}/keepalive"
             )
             sess.renewed_at = time.monotonic()
+            sess.failed_renewals = 0
         except REQUEST_ERRORS as e:
-            log.warning("Could not renew a stream on the Tablo (%s)", describe_error(e))
+            sess.failed_renewals += 1
+            # Once is enough: repeats would push everything else out of the log
+            if sess.failed_renewals == 1:
+                log.warning("Could not renew a stream on the Tablo (%s)", describe_error(e))
 
     async def check_streams(self) -> None:
         """Renew the streams being watched and stop the abandoned ones."""
@@ -445,7 +454,7 @@ class AppState:
     async def _fetch_cloud_channels(self) -> tuple[dict, list[str]]:
         """Fetch OTT channel list from the cloud API (single request, fast).
 
-        Returns (logo_map, identifiers).
+        Returns (logo_map, identifiers). Raises one of REQUEST_ERRORS on failure.
         """
         if self.active_device is None:
             return {}, []
@@ -460,7 +469,7 @@ class AppState:
             channels = resp.json()
         except REQUEST_ERRORS as e:
             log.warning("Could not load streaming channels (%s)", describe_error(e))
-            return {}, []
+            raise
 
         logo_map: dict = {}
         identifiers: list[str] = []
@@ -480,18 +489,21 @@ class AppState:
 
         return logo_map, identifiers
 
-    async def _fetch_cloud_airings(self, identifiers: list[str]) -> dict:
+    async def _fetch_cloud_airings(self, identifiers: list[str]) -> tuple[dict, bool]:
         """Fetch current airing for each OTT channel identifier (parallel, semaphore-limited).
 
-        Returns airing_map keyed by identifier.
+        Returns (airing_map keyed by identifier, complete).
         """
         if self.active_device is None or not identifiers:
-            return {}
+            return {}, True
         host, headers = self._cloud_headers()
         token = self.active_device.lighthouse_token
         sem = asyncio.Semaphore(20)
 
+        lost = 0
+
         async def fetch_one(ident: str):
+            nonlocal lost
             async with sem:
                 try:
                     r = await self._http.get(
@@ -499,7 +511,9 @@ class AppState:
                         headers=headers,
                         timeout=10,
                     )
-                    if r.status_code == 200:
+                    if r.status_code == 429 or r.status_code >= 500:
+                        lost += 1
+                    elif r.status_code == 200:
                         items = r.json()
                         if isinstance(items, list) and items:
                             a = items[0]
@@ -512,20 +526,22 @@ class AppState:
                                 "kind": a.get("kind"),
                             }
                 except (*REQUEST_ERRORS, *BAD_DATA) as e:
+                    lost += 1
                     log.debug("Skipped a streaming channel (%s)", describe_error(e))
                 return ident, None
 
         results = await asyncio.gather(*[fetch_one(i) for i in identifiers])
-        return {ident: data for ident, data in results if data is not None}
+        airing_map = {ident: data for ident, data in results if data is not None}
+        return airing_map, lost <= len(identifiers) * MAX_GUIDE_LOSS
 
-    async def _fetch_cloud_data(self) -> tuple[dict, dict]:
+    async def _fetch_cloud_data(self) -> tuple[dict, dict, bool]:
         """Fetch OTT channel logos and current airings from the Tablo cloud API.
 
-        Returns (logo_map, airing_map) both keyed by channel identifier.
+        Returns (logo_map, airing_map, complete), the maps keyed by channel identifier.
         """
         logo_map, identifiers = await self._fetch_cloud_channels()
-        airing_map = await self._fetch_cloud_airings(identifiers)
-        return logo_map, airing_map
+        airing_map, complete = await self._fetch_cloud_airings(identifiers)
+        return logo_map, airing_map, complete
 
     async def _fetch_guide_enrichment(self) -> tuple[dict, dict, dict, dict]:
         """Fetch logo and airing data from local device and cloud in parallel.
@@ -547,7 +563,7 @@ class AppState:
         if isinstance(path_results[2], Exception):
             cloud_logos, cloud_airing_map = {}, {}
         else:
-            cloud_logos, cloud_airing_map = path_results[2]
+            cloud_logos, cloud_airing_map, _ = path_results[2]
 
         sem = asyncio.Semaphore(30)
 
@@ -649,7 +665,10 @@ class AppState:
 
         # Phase 2: cloud logos fast path — only when enrichment cache is cold
         if not cache_warm:
-            cloud_logo_map, _ = await self._fetch_cloud_channels()
+            try:
+                cloud_logo_map, _ = await self._fetch_cloud_channels()
+            except REQUEST_ERRORS:
+                cloud_logo_map = {}
             for c in channels:
                 if c.identifier in cloud_logo_map:
                     yield _stub(c, logo_url=cloud_logo_map[c.identifier])
@@ -729,9 +748,9 @@ class AppState:
         cloud_logos: dict
         cloud_airing_map: dict
         if isinstance(path_results[2], Exception):
-            cloud_logos, cloud_airing_map = {}, {}
+            cloud_logos, cloud_airing_map, cloud_complete = {}, {}, False
         else:
-            cloud_logos, cloud_airing_map = path_results[2]
+            cloud_logos, cloud_airing_map, cloud_complete = path_results[2]
 
         sem = asyncio.Semaphore(30)
 
@@ -743,12 +762,16 @@ class AppState:
         lookups = [*details, *airing_details]
         lost = sum(r is None for r in lookups)
         complete = (
-            not isinstance(path_results[0], Exception)
+            cloud_complete
+            and not isinstance(path_results[0], Exception)
             and not isinstance(path_results[1], Exception)
             and lost <= len(lookups) * MAX_GUIDE_LOSS
         )
         if not complete:
-            log.warning("Guide is incomplete: %d of %d lookups failed", lost, len(lookups))
+            log.warning(
+                "Guide is incomplete: %d of %d Tablo lookups failed; streaming channels %s",
+                lost, len(lookups), "loaded" if cloud_complete else "missing",
+            )
 
         path_to_ident: dict = {}
         logo_map: dict = {}
