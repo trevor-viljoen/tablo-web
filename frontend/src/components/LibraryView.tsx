@@ -1,7 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { api } from "../api/tablo";
+import { useState } from "react";
+import { api, type Recording } from "../api/tablo";
+import { VideoPlayer } from "./VideoPlayer";
 
 export function LibraryView() {
+  const [playing, setPlaying] = useState<Recording | null>(null);
   const { data: recordings = [], isLoading, isError, refetch } = useQuery({
     queryKey: ["library"],
     queryFn: () => api.library(),
@@ -29,6 +32,8 @@ export function LibraryView() {
   }
 
   return (
+    <>
+    {playing && <VideoPlayer key={playing.path} recording={playing} onClose={() => setPlaying(null)} />}
     <div className="grid gap-6" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))" }}>
       {recordings.length === 0 ? (
         <div className="col-span-full py-48 text-center bg-white/5 rounded-3xl border border-white/5">
@@ -58,7 +63,10 @@ export function LibraryView() {
                 <span className="text-[10px] font-black text-white/20 uppercase tracking-widest">
                    {new Date(rec.start).toLocaleDateString()}
                 </span>
-                <button className="w-8 h-8 rounded-full bg-white/5 flex items-center justify-center hover:bg-accent hover:text-white transition text-white/40">
+                <button
+                  onClick={() => setPlaying(rec)}
+                  aria-label={`Play ${rec.title || "recording"}`}
+                  className="w-11 h-11 rounded-full bg-white/5 flex items-center justify-center hover:bg-accent hover:text-white transition text-white/70">
                   <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
                     <path d="M8 5v14l11-7z" />
                   </svg>
@@ -69,5 +77,6 @@ export function LibraryView() {
         ))
       )}
     </div>
+    </>
   );
 }

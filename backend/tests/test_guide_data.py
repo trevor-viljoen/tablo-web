@@ -198,6 +198,22 @@ async def test_chosen_tablo_is_remembered(account):
 
 
 @pytest.mark.anyio
+async def test_account_from_secret_files_is_used_but_not_copied(account, monkeypatch, tmp_path):
+    for name, value in (("EMAIL", "a@example.com"), ("PASSWORD", "s3cret")):
+        (tmp_path / name).write_text(value + "\n")
+        monkeypatch.setenv(f"TABLO_{name}_FILE", str(tmp_path / name))
+    assert await account.restore_login()
+    await account.select_device("B")
+    assert account.email == "a@example.com"
+    assert json.loads(state_module.CONFIG_PATH.read_text()) == {"sid": "B"}
+
+    # Signing in with a different account on the web page takes over
+    await account.login("b@example.com", "pw")
+    assert await account.restore_login()
+    assert account.email == "b@example.com"
+
+
+@pytest.mark.anyio
 async def test_failed_sign_in_is_logged_and_only_retried_if_it_could_work(account, caplog):
     await account.login("a@example.com", "pw")
     account.error = ConnectionError("network down")

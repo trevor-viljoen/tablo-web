@@ -1,3 +1,5 @@
+import { getQuality } from "./quality";
+
 const BASE = "/api";
 
 export interface AuthStatus {
@@ -139,13 +141,20 @@ export const api = {
 
   library: () => req<Recording[]>("/channels/library"),
 
-  startStream: (identifier: string, transcode?: boolean) => {
-    let url = `/stream/${identifier}`;
-    if (transcode !== undefined) {
-      url += `?transcode=${transcode}`;
-    }
-    return req<StreamStart>(url, { method: "POST" });
-  },
+  startStream: (identifier: string, transcode: boolean) =>
+    req<StreamStart>(
+      `/stream/${identifier}?${new URLSearchParams({ transcode: String(transcode), quality: getQuality() })}`,
+      { method: "POST" }
+    ),
+
+  startRecording: (path: string) =>
+    req<StreamStart>(
+      `/recordings/stream?${new URLSearchParams({ path, quality: getQuality() })}`,
+      { method: "POST" }
+    ),
+
+  keepStream: (sessionId: string) =>
+    req<{ ok: boolean }>(`/stream/${sessionId}/keepalive`, { method: "POST" }),
 
   stopStream: (sessionId: string) =>
     // keepalive lets the request finish even while the page is closing

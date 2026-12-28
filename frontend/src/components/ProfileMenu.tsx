@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { api, type AuthStatus } from "../api/tablo";
+import { QUALITIES, getQuality, setQuality, type Quality } from "../api/quality";
 
 interface Props {
   email: string | null;
@@ -10,6 +11,7 @@ interface Props {
 
 export function ProfileMenu({ email, devices, activeSid, onLogout }: Props) {
   const [open, setOpen] = useState(false);
+  const [quality, setQualityState] = useState(getQuality);
   const [generating, setGenerating] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -50,6 +52,11 @@ export function ProfileMenu({ email, devices, activeSid, onLogout }: Props) {
       setOpen(false);
     }
   }, []);
+
+  const changeQuality = (value: Quality) => {
+    setQuality(value);
+    setQualityState(value);
+  };
 
   const switchDevice = async (sid: string) => {
     await api.selectDevice(sid);
@@ -93,6 +100,16 @@ export function ProfileMenu({ email, devices, activeSid, onLogout }: Props) {
                 </select>
               </label>
             )}
+            <label className="block px-3 pt-1 pb-3 text-xs text-white/70">
+              Video quality
+              <select
+                value={quality}
+                onChange={e => changeQuality(e.target.value as Quality)}
+                className="mt-1 w-full h-11 px-3 rounded-xl bg-surface-overlay border border-white/10 text-sm text-white"
+              >
+                {QUALITIES.map(q => <option key={q.value} value={q.value}>{q.label}</option>)}
+              </select>
+            </label>
             <button
               onClick={generateDebugReport}
               disabled={generating}

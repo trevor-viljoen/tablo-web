@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response, StreamingResponse
 
 from ..state import BAD_DATA, REQUEST_ERRORS, TABLO_IMAGE_PORT, state
+from ..streaming import FFMPEG_INPUT, Runner
 
 router = APIRouter(prefix="/api/iptv", tags=["iptv"])
 
@@ -376,41 +377,40 @@ async def live_stream(identifier: str, request: Request):
         raise HTTPException(status_code=401, detail="Not authenticated")
 
     try:
-        session_id, sess = await state.start_stream(identifier)
+        viewer_id, viewer = await state.streams.open_channel(state.require_device(), identifier)
     except RuntimeError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Stream error: {e}") from e
 
-    cmd = [
-        "ffmpeg", "-y",
-        "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
-        "-i", sess.stream.playlist_url,
-        "-c", "copy",
-        "-f", "mpegts",
-        "pipe:1",
-    ]
-    pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL}
+    runner = viewer.runner = Runner(
+        [
+            *FFMPEG_INPUT, "-i", viewer.source.stream.playlist_url,
+            "-c", "copy",
+            "-f", "mpegts",
+            "pipe:1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
     try:
-        sess.launch(cmd, **pipes)
+        runner.launch()
     except OSError as e:
-        state.stop_session(session_id)
-        raise HTTPException(status_code=500, detail=f"Could not start FFmpeg: {type(e).__name__}")
+        state.streams.close(viewer_id)
+        raise HTTPException(status_code=500, detail=f"Could not start FFmpeg: {type(e).__name__}") from e
 
     async def generate():
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         try:
             while True:
-                chunk = await loop.run_in_executor(None, sess.proc.stdout.read, 65536)
-                if not chunk:
-                    if not await state.wait_to_restart(session_id, sess):
-                        break
-                    sess.launch(cmd, **pipes)
-                    continue
-                sess.touch()
-                yield chunk
+                chunk = await loop.run_in_executor(None, runner.proc.stdout.read, 65536)
+                if chunk:
+                    viewer.touch()
+                    yield chunk
+                elif not await runner.restart():
+                    break
         finally:
-            state.stop_session(session_id)
+            state.streams.close(viewer_id)
 
     return StreamingResponse(
         generate(),

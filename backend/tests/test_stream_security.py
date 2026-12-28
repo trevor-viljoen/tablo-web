@@ -12,6 +12,11 @@ def test_start_stream_requires_auth():
     assert resp.status_code == 401
 
 
+def test_start_recording_requires_auth():
+    resp = client.post("/api/recordings/stream", params={"path": "/recordings/series/episodes/1"})
+    assert resp.status_code == 401
+
+
 def test_hls_proxy_unknown_session():
     """Unknown session should 404, not 500."""
     resp = client.get("/api/hls/deadbeef/playlist.m3u8")

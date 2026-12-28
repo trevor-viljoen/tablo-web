@@ -39,7 +39,7 @@ async def debug_report():
             "active_device_name": dev.name if dev else None,
             "active_device_sid": dev.sid if dev else None,
         },
-        "active_streams": len(state.streams),
+        "active_streams": len(state.streams.viewers),
         "recent_logs": list(recent_logs),
     }
 

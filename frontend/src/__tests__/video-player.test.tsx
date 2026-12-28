@@ -40,6 +40,27 @@ describe("VideoPlayer stream cleanup", () => {
     expect(stop).toHaveBeenCalledExactlyOnceWith("s1");
   });
 
+  it("plays a recording and tells the server while it stays open", async () => {
+    vi.useFakeTimers();
+    const keep = vi.spyOn(api, "keepStream").mockResolvedValue({ ok: true });
+    const play = vi.spyOn(api, "startRecording").mockResolvedValue(started);
+    const recording = {
+      identifier: 1, path: "/recordings/series/episodes/1", title: "Pilot",
+      description: null, start: "", duration: 60, thumbnail: null,
+    };
+    const view = render(<VideoPlayer recording={recording} onClose={() => {}} />);
+    await act(async () => {});
+    expect(play).toHaveBeenCalledExactlyOnceWith(recording.path);
+    expect(view.container.querySelector("video")!.controls).toBe(true);
+    vi.advanceTimersByTime(120_000);
+    expect(keep).toHaveBeenCalledTimes(2);
+    view.unmount();
+    vi.advanceTimersByTime(120_000);
+    expect(keep).toHaveBeenCalledTimes(2);
+    expect(stop).toHaveBeenCalledExactlyOnceWith("s1");
+    vi.useRealTimers();
+  });
+
   it("stops the stream when the page is closed", async () => {
     render(<VideoPlayer channel={channel} onClose={() => {}} />);
     await act(async () => finishStarting(started));

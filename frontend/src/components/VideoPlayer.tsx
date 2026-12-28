@@ -1,34 +1,42 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { usePlayer } from "../hooks/usePlayer";
 import { api } from "../api/tablo";
-import type { Channel } from "../api/tablo";
+import type { Channel, Recording } from "../api/tablo";
 
-interface Props {
-  channel: Channel;
-  onClose: () => void;
-}
+type Props = { onClose: () => void } & (
+  | { channel: Channel; recording?: undefined }
+  | { recording: Recording; channel?: undefined }
+);
 
-export function VideoPlayer({ channel, onClose }: Props) {
+// Tells the server this player is still open, even while it is paused
+const KEEPALIVE_MS = 60_000;
+
+export function VideoPlayer({ channel, recording, onClose }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const { load, destroy, error: playerError } = usePlayer(videoRef);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(true);
-  const [muted, setMuted] = useState(true);
+  const [muted, setMuted] = useState(!recording);
   const hideTimer = useRef<ReturnType<typeof setTimeout>>(null);
 
   const combinedError = apiError || playerError;
+
+  const channelId = channel?.identifier;
+  const channelKind = channel?.kind;
+  const recordingPath = recording?.path;
 
   // Start stream on mount
   useEffect(() => {
     let cancelled = false;
 
-    // OTA broadcasts are encoded as MPEG-2 video. No browser's MSE implementation
-    // supports MPEG-2 video decoding — hls.js can demux the container but the
-    // video track is unrenderable, leaving only audio. Always transcode OTA to H.264.
-    const transcode = channel.kind === "ota" ? true : undefined;
-    api.startStream(channel.identifier, transcode)
+    // Broadcasts are encoded as MPEG-2 video, which no browser can decode: hls.js
+    // would play only the audio. Recordings hold the same video. Always transcode both.
+    const starting = recordingPath
+      ? api.startRecording(recordingPath)
+      : api.startStream(channelId!, channelKind === "ota");
+    starting
       .then(({ session_id, stream_url }) => {
         if (cancelled) {
           // The player closed while the stream was starting, so nothing else
@@ -51,7 +59,7 @@ export function VideoPlayer({ channel, onClose }: Props) {
       cancelled = true;
       destroy();
     };
-  }, [channel.identifier, channel.kind, load, destroy]);
+  }, [channelId, channelKind, recordingPath, load, destroy]);
 
   // Stop the stream when the player closes, or when the page itself goes away:
   // closing a tab doesn't unmount React, so it needs its own handler.
@@ -63,7 +71,9 @@ export function VideoPlayer({ channel, onClose }: Props) {
       if (!e.persisted) stop();
     };
     window.addEventListener("pagehide", onPageHide);
+    const keepalive = setInterval(() => { api.keepStream(sessionId).catch(() => {}); }, KEEPALIVE_MS);
     return () => {
+      clearInterval(keepalive);
       window.removeEventListener("pagehide", onPageHide);
       stop();
     };
@@ -118,13 +128,15 @@ export function VideoPlayer({ channel, onClose }: Props) {
       onMouseMove={resetHideTimer}
       onClick={resetHideTimer}
     >
-      {/* Video — starts muted for autoplay; user can unmute via button */}
+      {/* Live video starts muted so browsers allow autoplay; the user can unmute.
+          Recordings use the browser's own controls, which can seek. */}
       <video
         ref={videoRef}
         className="w-full h-full object-contain"
         playsInline
         autoPlay
-        muted
+        muted={!recording}
+        controls={!!recording}
       />
 
       {/* Loading / error overlay */}
@@ -151,13 +163,13 @@ export function VideoPlayer({ channel, onClose }: Props) {
       <div
         className={`absolute inset-0 flex flex-col justify-between p-6 transition-opacity duration-300 pointer-events-none
           ${showControls ? "opacity-100" : "opacity-0"}`}
-        style={{ background: "linear-gradient(to bottom, rgba(0,0,0,0.7) 0%, transparent 30%, transparent 70%, rgba(0,0,0,0.8) 100%)" }}
+        style={{ background: `linear-gradient(to bottom, rgba(0,0,0,0.7) 0%, transparent 30%${recording ? "" : ", transparent 70%, rgba(0,0,0,0.8) 100%"})` }}
       >
         {/* Top bar */}
         <div className="flex items-center justify-between pointer-events-auto">
           <div>
-            <p className="text-xs font-semibold tracking-widest text-white/50 uppercase mb-0.5">{channel.network || channel.kind.toUpperCase()}</p>
-            <p className="text-2xl font-bold">{channel.display_name}</p>
+            <p className="text-xs font-semibold tracking-widest text-white/50 uppercase mb-0.5">{recording ? "Recording" : channel.network || channel.kind.toUpperCase()}</p>
+            <p className="text-2xl font-bold">{recording ? recording.title || "Untitled Recording" : channel.display_name}</p>
           </div>
           <button
             onClick={onClose}
@@ -171,7 +183,7 @@ export function VideoPlayer({ channel, onClose }: Props) {
         </div>
 
         {/* Bottom bar */}
-        <div className="flex items-center justify-between pointer-events-auto">
+        {!recording && <div className="flex items-center justify-between pointer-events-auto">
           <div className="flex items-center gap-3">
             <div className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
             <span className="text-sm font-medium text-white/80">LIVE</span>
@@ -211,7 +223,7 @@ export function VideoPlayer({ channel, onClose }: Props) {
               </svg>
             </button>
           </div>
-        </div>
+        </div>}
       </div>
     </div>
   );
