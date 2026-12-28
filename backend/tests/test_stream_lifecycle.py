@@ -1,5 +1,6 @@
-"""Tests for renewing, releasing and cleaning up streams, against a fake Tablo."""
+"""Tests for sharing, renewing, releasing and converting streams, with a fake Tablo."""
 
+import asyncio
 import subprocess
 import sys
 
@@ -7,9 +8,23 @@ import httpx
 import pytest
 from tablo_api.models import TabloDevice, TabloStream
 
-from app import state as state_module
-from app.routes import stream as stream_routes
-from app.state import STREAM_CHECK_INTERVAL, STREAM_IDLE_TIMEOUT, AppState
+from app import streaming
+from app.streaming import (
+    CHECK_INTERVAL,
+    KEEP_BEHIND,
+    MAX_AHEAD,
+    MAX_TRANSCODES,
+    VIEWER_IDLE_TIMEOUT,
+    LiveTranscode,
+    RecordingTranscode,
+    Runner,
+    Source,
+    StreamManager,
+)
+
+DEVICE = TabloDevice.model_construct(sid="S1", name="Test", local_url="http://192.0.2.10:8887")
+RECORDING = "/recordings/series/episodes/7"
+SLEEP = [sys.executable, "-c", "import time; time.sleep(60)"]
 
 
 @pytest.fixture
@@ -18,146 +33,226 @@ def anyio_backend():
 
 
 @pytest.fixture
-def tablo(monkeypatch):
-    """An AppState signed in to a fake Tablo that records what it is asked."""
-    app_state = AppState()
-    app_state.calls = []
-    app_state.fail = False
+def streams(monkeypatch, tmp_path):
+    """A StreamManager whose Tablo and FFmpeg are fake, recording device requests."""
+    calls = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        app_state.calls.append((request.method, request.url.path))
-        return httpx.Response(500 if app_state.fail else 204)
+    async def send(device, method, path):
+        calls.append((method, path))
+        await asyncio.sleep(0)
+        request = httpx.Request(method, "http://192.0.2.10" + path)
+        if manager.fail:
+            return httpx.Response(500, request=request).raise_for_status()
+        return httpx.Response(200, request=request, json=_stream("rec"))
 
-    app_state._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    app_state.active_device = TabloDevice.model_construct(
-        sid="S1", name="Test", local_url="http://192.0.2.10:8887"
-    )
+    def _stream(token):
+        return {"playlist_url": "http://192.0.2.10:80/pl.m3u8", "token": token, "keepalive": 165}
+
     opened = iter(range(1, 100))
     monkeypatch.setattr(
-        state_module.TabloClient,
-        "watch",
+        streaming.TabloClient, "watch",
         lambda self, identifier: TabloStream(
-            channel_identifier=identifier,
-            playlist_url="http://192.0.2.10:80/stream/pl.m3u8",
-            token=f"tok{next(opened)}",
-            keepalive=165,
+            channel_identifier=identifier, **_stream(f"tok{next(opened)}")
         ),
     )
-    return app_state
-
-
-def _sleeper() -> subprocess.Popen:
-    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-
-
-@pytest.mark.anyio
-async def test_stopping_kills_ffmpeg_removes_files_and_releases_tuner(tablo, tmp_path):
-    session_id, sess = await tablo.start_stream("c1")
-    sess.proc = _sleeper()
-    sess.work_dir = tmp_path / "work"
-    sess.work_dir.mkdir()
-    (sess.work_dir / "000.ts").touch()
-
-    await tablo.stop_session(session_id)
-
-    assert sess.proc.poll() is not None
-    assert not sess.work_dir.exists()
-    assert tablo.calls == [("DELETE", "/player/sessions/tok1")]
-    assert tablo.get_session(session_id) is None
-    assert tablo.stop_session(session_id) is None
+    real_popen = subprocess.Popen
+    monkeypatch.setattr(streaming.subprocess, "Popen", lambda cmd, **kw: real_popen(SLEEP))
+    monkeypatch.setattr(streaming, "TRANSCODE_DIR", tmp_path)
+    manager = StreamManager(send)
+    manager.calls = calls
+    manager.fail = False
+    return manager
 
 
 @pytest.mark.anyio
-async def test_watched_stream_is_renewed_only_when_due(tablo):
-    _, sess = await tablo.start_stream("c1")
+async def test_viewers_of_one_channel_share_a_tuner_until_the_last_leaves(streams):
+    (a, _), (b, _) = await asyncio.gather(
+        streams.open_channel(DEVICE, "c1"), streams.open_channel(DEVICE, "c1")
+    )
+    other, _ = await streams.open_channel(DEVICE, "c2")
+    assert streams.get(a).source is streams.get(b).source
+    assert streams.get(other).source is not streams.get(a).source
 
-    await tablo.check_streams()
-    assert tablo.calls == []
-
-    sess.renewed_at -= 90
-    await tablo.check_streams()
-    await tablo.check_streams()
-    assert tablo.calls == [("POST", "/player/sessions/tok1/keepalive")]
+    await streams.close(a)
+    assert streams.calls == []
+    await streams.close(b)
+    assert streams.calls == [("DELETE", "/player/sessions/tok1")]
+    assert streams.close(b) is None
+    await streams.shutdown()
 
 
 @pytest.mark.anyio
-async def test_failed_renewal_is_retried_and_never_logs_the_token(tablo, caplog):
-    _, sess = await tablo.start_stream("c1")
-    sess.renewed_at -= 90
-    tablo.fail = True
+async def test_transcodes_are_shared_per_quality(streams):
+    viewers = [(await streams.open_channel(DEVICE, "c1")) for _ in range(3)]
+    for (_, viewer), quality in zip(viewers, ("standard", "standard", "low"), strict=True):
+        await streams.transcode_live(viewer, quality)
+    first, second, low = (viewer.transcode for _, viewer in viewers)
+    assert first is second and first is not low
 
-    await tablo.check_streams()
+    await streams.close(viewers[0][0])
+    assert first.runner.alive
+    await streams.close(viewers[1][0])
+    assert not first.runner.alive and not first.dir.exists()
+    assert low.runner.alive and streams.calls == []
+    await streams.shutdown()
+    assert not low.runner.alive
+
+
+@pytest.mark.anyio
+async def test_watched_stream_is_renewed_only_when_due(streams):
+    _, viewer = await streams.open_channel(DEVICE, "c1")
+    await streams.check()
+    assert streams.calls == []
+
+    viewer.source.renewed_at -= 90
+    await streams.check()
+    await streams.check()
+    assert streams.calls == [("POST", "/player/sessions/tok1/keepalive")]
+
+
+@pytest.mark.anyio
+async def test_failed_renewal_is_retried_and_never_logs_the_token(streams, caplog):
+    _, viewer = await streams.open_channel(DEVICE, "c1")
+    viewer.source.renewed_at -= 90
+    streams.fail = True
+    await streams.check()
+    await streams.check()
     assert "HTTP 500" in caplog.text
-    await tablo.check_streams()
-    assert len(tablo.calls) == 1
+    assert len(streams.calls) == 1
 
     for _ in range(360):  # an hour of checks, ten seconds apart
-        sess.renewed_at -= STREAM_CHECK_INTERVAL
-        await tablo.check_streams()
-    assert 20 < len(tablo.calls) < 40
+        viewer.source.renewed_at -= CHECK_INTERVAL
+        await streams.check()
+    assert 20 < len(streams.calls) < 40
     assert caplog.text.count("Could not renew") == 1
 
-    tablo.fail = False
-    sess.renewed_at -= 3600
-    await tablo.check_streams()
-    assert sess.failed_renewals == 0
-    assert "tok1" not in "".join(r.getMessage() for r in caplog.records if r.name == "app.state")
+    streams.fail = False
+    viewer.source.renewed_at -= 3600
+    await streams.check()
+    assert viewer.source.failed_renewals == 0
+    assert "tok1" not in caplog.text
 
 
 @pytest.mark.anyio
-async def test_ffmpeg_restarts_are_limited_and_stop_with_the_stream(tablo, monkeypatch):
-    monkeypatch.setattr(state_module, "FFMPEG_RESTART_DELAYS", (0, 0))
-    session_id, sess = await tablo.start_stream("c1")
-    sess.launch([sys.executable, "-c", ""])
+async def test_only_the_viewer_who_left_is_dropped(streams):
+    left, viewer = await streams.open_channel(DEVICE, "c1")
+    stayed, _ = await streams.open_channel(DEVICE, "c1")
+    alone, abandoned = await streams.open_channel(DEVICE, "c2")
+    for v in (viewer, abandoned):
+        v.last_seen -= VIEWER_IDLE_TIMEOUT + 1
 
-    assert await tablo.wait_to_restart(session_id, sess)
-    assert await tablo.wait_to_restart(session_id, sess)
-    assert not await tablo.wait_to_restart(session_id, sess)
+    await streams.check()
+    await streams.shutdown()
+    assert streams.get(left) is None and streams.get(alone) is None
+    # c2 had no one else; c1 is only released by the shutdown
+    assert streams.calls == [("DELETE", "/player/sessions/tok2"), ("DELETE", "/player/sessions/tok1")]
+    assert stayed not in streams.viewers
+
+
+@pytest.mark.anyio
+async def test_transcode_limit_stops_the_least_recently_watched(streams):
+    ids = []
+    for n in range(MAX_TRANSCODES + 1):
+        viewer_id, viewer = await streams.open_channel(DEVICE, f"c{n}")
+        ids.append(viewer_id)
+        if n == MAX_TRANSCODES:
+            # The oldest is still being watched; the second has gone quiet
+            streams.get(ids[1]).last_seen -= 60
+        await streams.transcode_live(viewer, "standard")
+    assert ids[1] not in streams.viewers
+    assert ids[0] in streams.viewers
+    assert len(streams.viewers) == MAX_TRANSCODES
+    await streams.shutdown()
+
+
+@pytest.mark.anyio
+async def test_ffmpeg_restarts_are_limited_and_end_with_the_stream(streams, monkeypatch):
+    monkeypatch.setattr(streaming, "FFMPEG_RESTART_DELAYS", (0, 0))
+    runner = Runner([])
+    runner.launch()
+    assert await runner.restart()
+    assert await runner.restart()
+    assert not await runner.restart()
 
     # A long healthy run earns a fresh set of attempts
-    sess._launched_at -= state_module.FFMPEG_HEALTHY_AFTER + 1
-    assert await tablo.wait_to_restart(session_id, sess)
-
-    await tablo.stop_session(session_id)
-    assert not await tablo.wait_to_restart(session_id, sess)
-
-
-@pytest.mark.anyio
-async def test_abandoned_stream_is_stopped_and_watched_one_is_kept(tablo):
-    _, sess = await tablo.start_stream("c1")
-    await tablo.start_stream("c2")
-    sess.last_used -= STREAM_IDLE_TIMEOUT + 1
-    sess.renewed_at -= STREAM_IDLE_TIMEOUT + 1
-
-    await tablo.check_streams()
-    await tablo.shutdown()
-
-    assert tablo.calls[0] == ("DELETE", "/player/sessions/tok1")
-    assert ("POST", "/player/sessions/tok1/keepalive") not in tablo.calls
-    # The watched one is only released by the shutdown
-    assert tablo.calls[1:] == [("DELETE", "/player/sessions/tok2")]
+    runner._launched_at -= streaming.FFMPEG_HEALTHY_AFTER + 1
+    assert await runner.restart()
+    await runner.stop()
+    assert not await runner.restart()
 
 
 @pytest.mark.anyio
-async def test_transcode_limit_stops_the_least_recently_watched(tablo, monkeypatch, tmp_path):
-    monkeypatch.setattr(stream_routes, "state", tablo)
-    monkeypatch.setattr(stream_routes, "TRANSCODE_DIR", tmp_path)
-    real_popen = subprocess.Popen
-    monkeypatch.setattr(
-        state_module.subprocess,
-        "Popen",
-        lambda cmd, **kw: real_popen([sys.executable, "-c", "import time; time.sleep(60)"]),
-    )
-    ids = []
-    for n in range(stream_routes.MAX_TRANSCODE_SESSIONS + 1):
-        session_id, sess = await tablo.start_stream(f"c{n}")
-        ids.append(session_id)
-        if n == stream_routes.MAX_TRANSCODE_SESSIONS:
-            # The oldest is still being watched; the second has gone quiet
-            tablo.streams[ids[1]].last_used -= 60
-        await stream_routes.start_transcoder(session_id, sess)
+async def test_live_transcode_keeps_going_when_ffmpeg_exits(monkeypatch, tmp_path):
+    """Uses real processes: each launch must be able to write its own output."""
+    monkeypatch.setattr(streaming, "TRANSCODE_DIR", tmp_path)
+    monkeypatch.setattr(streaming, "FFMPEG_RESTART_DELAYS", (0, 0))
+    monkeypatch.setattr(streaming, "FFMPEG_INPUT", [sys.executable, "-c", "print('ran')"])
+    stream = TabloStream(channel_identifier="c1", playlist_url="http://192.0.2.10/pl.m3u8")
+    transcode = LiveTranscode(Source(stream, DEVICE), "standard")
+    failed = asyncio.Event()
+    transcode.start(on_failure=failed.set)
+    await asyncio.wait_for(failed.wait(), 10)
+    assert transcode.log_file.read_text().count("ran") == 3
+    await transcode.stop()
 
-    assert ids[1] not in tablo.streams
-    assert ids[0] in tablo.streams
-    assert len(tablo.streams) == stream_routes.MAX_TRANSCODE_SESSIONS
-    await tablo.shutdown()
+
+async def _recording(streams, duration=6000) -> RecordingTranscode:
+    _, viewer = await streams.open_recording(DEVICE, RECORDING, duration, "standard")
+    return viewer.transcode
+
+
+@pytest.mark.anyio
+async def test_recording_playlist_covers_the_whole_length(streams):
+    playlist = await (await _recording(streams, duration=20)).playlist()
+    assert playlist.count("#EXTINF:6.000") == 3
+    assert "#EXTINF:2.000,\n3.ts\n#EXT-X-ENDLIST" in playlist
+    assert streams.calls == [("POST", f"{RECORDING}/watch")]
+    await streams.shutdown()
+
+
+@pytest.mark.anyio
+async def test_recording_jumps_when_seeking_and_waits_when_close(streams, monkeypatch):
+    monkeypatch.setattr(streaming, "SEGMENT_TIMEOUT", 0)
+    transcode = await _recording(streams)
+
+    await transcode.segment("0")
+    first_run = transcode.runner
+    (transcode.dir / "0.ts").touch()
+    await transcode.segment("3")
+    assert transcode.runner is first_run
+
+    await transcode.segment("500")
+    assert transcode.runner is not first_run and not first_run.alive
+    assert transcode.runner.cmd[transcode.runner.cmd.index("-ss") + 1] == "3000"
+
+    # Seeking back to something still on disk needs no new run
+    second_run = transcode.runner
+    (transcode.dir / "490.ts").touch()
+    assert await transcode.segment("490")
+    assert transcode.runner is second_run
+    assert await transcode.segment("1000") is None
+    await streams.shutdown()
+
+
+@pytest.mark.anyio
+async def test_recording_work_ahead_and_behind_is_bounded(streams):
+    transcode = await _recording(streams)
+    (transcode.dir / "0.ts").touch()
+    await transcode.segment("0")
+    transcode._launch([])
+    for n in range(MAX_AHEAD + 2):
+        (transcode.dir / f"{n}.ts").touch()
+    await streams.check()
+    assert not transcode.runner.alive
+
+    await transcode.segment("50")
+    assert min(int(p.stem) for p in transcode.dir.glob("*.ts")) == 50 - KEEP_BEHIND
+    await streams.shutdown()
+
+
+@pytest.mark.anyio
+async def test_only_recordings_can_be_opened_as_recordings(streams):
+    for path in ("/server/info", "/recordings/series/episodes/7/../../x", "/recordings/a/b/1\n"):
+        with pytest.raises(ValueError, match="Not a recording"):
+            await streams.open_recording(DEVICE, path, 60, "standard")
+    assert streams.calls == []

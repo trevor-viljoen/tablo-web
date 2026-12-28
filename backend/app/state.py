@@ -3,11 +3,9 @@
 import asyncio
 import json
 import logging
+import os
 import re
-import shutil
-import subprocess
 import time
-import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
@@ -16,7 +14,9 @@ import httpx
 import requests
 from tablo_api import TabloAuth, TabloClient
 from tablo_api.auth import TabloAuthError
-from tablo_api.models import TabloChannel, TabloDevice, TabloStream
+from tablo_api.models import TabloChannel, TabloDevice
+
+from .streaming import StreamManager, Viewer, describe_error
 
 CONFIG_PATH = Path("/data/config.json")
 
@@ -28,85 +28,12 @@ BAD_DATA = (AttributeError, KeyError, TypeError, ValueError)
 # that isn't JSON (ValueError), or no Tablo selected (RuntimeError)
 REQUEST_ERRORS = (httpx.HTTPError, httpx.InvalidURL, ValueError, RuntimeError)
 
-# A stream nobody has read from for this long is stopped. It is generous because
-# a paused player may stop asking for video without having gone away.
-STREAM_IDLE_TIMEOUT = 600
-STREAM_CHECK_INTERVAL = 10
-
-# FFmpeg exits when it loses the Tablo for more than a moment. These are the
-# waits before each restart; running this long starts the count again.
-FFMPEG_RESTART_DELAYS = (1, 2, 4, 8, 16)
-FFMPEG_HEALTHY_AFTER = 30
-
 # Tablo serves images over an unauthenticated port that 302-redirects to the
 # backing JPEG; the signed API lives on a different port (local_url).
 TABLO_IMAGE_PORT = 8887
 
 # More failed lookups than this and a guide is shown but not kept.
 MAX_GUIDE_LOSS = 0.1
-
-
-class StreamSession:
-    """A live stream opened on the Tablo, plus the FFmpeg process reading it."""
-
-    def __init__(self, stream: TabloStream, base_url: str, device: TabloDevice) -> None:
-        self.stream = stream
-        # base URL of the Tablo device (e.g. http://10.0.0.5:8885)
-        self.base_url = base_url
-        # Kept here so the stream can still be released after switching Tablos
-        self.device = device
-        self.proc: subprocess.Popen | None = None
-        self.supervisor: asyncio.Task | None = None
-        self._launched_at = 0.0
-        self._restarts = 0
-        self.work_dir: Path | None = None
-        self.last_used = self.renewed_at = time.monotonic()
-        self.failed_renewals = 0
-
-    def touch(self) -> None:
-        """Record that a viewer is still reading this stream."""
-        self.last_used = time.monotonic()
-
-    def launch(self, cmd: list[str], **popen_args) -> None:
-        """Start FFmpeg for this stream, replacing one that has exited."""
-        self.proc = subprocess.Popen(cmd, **popen_args)
-        self._launched_at = time.monotonic()
-
-    def next_restart_delay(self) -> float | None:
-        """How long to wait before restarting FFmpeg, or None to give up."""
-        if time.monotonic() - self._launched_at > FFMPEG_HEALTHY_AFTER:
-            self._restarts = 0
-        if self._restarts >= len(FFMPEG_RESTART_DELAYS):
-            return None
-        self._restarts += 1
-        return FFMPEG_RESTART_DELAYS[self._restarts - 1]
-
-    @property
-    def renewal_due(self) -> bool:
-        interval = self.stream.keepalive or 0
-        if not self.stream.token or interval <= 0:
-            return False
-        # Halfway through leaves time to retry before the Tablo gives up on it.
-        # Retries wait longer each time, as some Tablos may never accept this.
-        wait = interval / 2
-        for attempt in range(self.failed_renewals):
-            wait += min(STREAM_CHECK_INTERVAL * 2**attempt, interval)
-        return time.monotonic() - self.renewed_at >= wait
-
-
-def _stop_process(proc: subprocess.Popen) -> None:
-    proc.kill()
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        log.warning("FFmpeg process %s did not exit after being killed", proc.pid)
-
-
-def describe_error(e: Exception) -> str:
-    """Summarise an error without its URL, which can contain a stream token."""
-    if isinstance(e, httpx.HTTPStatusError):
-        return f"HTTP {e.response.status_code}"
-    return type(e).__name__
 
 
 def _is_on_now(start: str | None, duration: int | None, now: datetime) -> bool:
@@ -135,7 +62,7 @@ def _local_airing(a: dict) -> dict:
     event = a.get("event") or {}
     movie = a.get("movie_airing") or {}
 
-    # The Tablo doesn't label over-the-air programmes, but the parent object
+    # The Tablo doesn't label over-the-air programs, but the parent object
     # says what they are. These names match the ones the cloud guide uses.
     if a.get("movie_path"):
         kind = "movieAiring"
@@ -175,8 +102,7 @@ class AppState:
         self.devices: list[TabloDevice] = []
         self.active_device: TabloDevice | None = None
         self._channels: list[TabloChannel] | None = None
-        self.streams: dict[str, StreamSession] = {}  # session_id → session
-        self._teardowns: set[asyncio.Task] = set()
+        self.streams = StreamManager(self._send_to_device)
         self._http = httpx.AsyncClient(timeout=30)
         # Grid enrichment cache — avoids re-fetching 800 airing details on every guide load
         self._grid_cache: tuple | None = None
@@ -189,6 +115,21 @@ class AppState:
     # Persistence
     # ------------------------------------------------------------------
 
+    def _account_from_env(self) -> tuple[str, str] | None:
+        """The account given as TABLO_EMAIL and TABLO_PASSWORD, or as files named by
+        TABLO_EMAIL_FILE and TABLO_PASSWORD_FILE (Docker secrets)."""
+        values = []
+        for name in ("TABLO_EMAIL", "TABLO_PASSWORD"):
+            value = os.environ.get(name)
+            if path := os.environ.get(f"{name}_FILE"):
+                try:
+                    value = Path(path).read_text().strip()
+                except (OSError, ValueError) as e:
+                    log.error("Could not read %s_FILE (%s)", name, type(e).__name__)
+            values.append(value)
+        email, password = values
+        return (email, password) if email and password else None
+
     def _read_config(self) -> dict:
         try:
             cfg = json.loads(CONFIG_PATH.read_text())
@@ -199,6 +140,9 @@ class AppState:
     def save_config(self, email: str, password: str) -> None:
         CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
         cfg = {"email": email, "password": password}
+        if (email, password) == self._account_from_env():
+            # Already provided from outside, so don't keep a second copy
+            cfg = {}
         if self.active_device:
             cfg["sid"] = self.active_device.sid
         CONFIG_PATH.touch(mode=0o600, exist_ok=True)
@@ -206,7 +150,7 @@ class AppState:
         CONFIG_PATH.write_text(json.dumps(cfg))
 
     def clear_config(self) -> None:
-        self.stop_all_sessions()
+        self.streams.close_all()
         if CONFIG_PATH.exists():
             CONFIG_PATH.unlink()
         self.auth = None
@@ -235,10 +179,16 @@ class AppState:
         self.save_config(email, password)
         return devices
 
+    def _saved_account(self) -> tuple[str | None, str | None]:
+        cfg = self._read_config()
+        # An account signed in from the web page takes precedence
+        if cfg.get("email") and cfg.get("password"):
+            return cfg["email"], cfg["password"]
+        return self._account_from_env() or (None, None)
+
     async def restore_login(self) -> bool:
         """Sign in with the saved account. Returns False if it is worth retrying."""
-        cfg = self._read_config()
-        email, password = cfg.get("email"), cfg.get("password")
+        email, password = self._saved_account()
         if not email or not password:
             return True
         try:
@@ -262,9 +212,9 @@ class AppState:
         self.active_device = dev
         self._channels = None
         self._grid_cache = None
-        cfg = self._read_config()
-        if cfg.get("email") and cfg.get("password"):
-            self.save_config(cfg["email"], cfg["password"])
+        email, password = self._saved_account()
+        if email and password:
+            self.save_config(email, password)
         return dev
 
     # ------------------------------------------------------------------
@@ -296,104 +246,20 @@ class AppState:
     # Streaming
     # ------------------------------------------------------------------
 
-    async def start_stream(self, identifier: str) -> tuple[str, StreamSession]:
+    def require_device(self) -> TabloDevice:
         if self.active_device is None:
             raise RuntimeError("No active device")
-        device = self.active_device
-        stream = await _run_sync(TabloClient(device).watch, identifier)
-        session_id = uuid.uuid4().hex
+        return self.active_device
 
-        # Deriving base_url from the playlist_url ensures we use the correct port
-        # for segments and nested playlists (e.g. port 80 vs 8887).
-        parsed = urlparse(stream.playlist_url)
-        sess = StreamSession(stream, f"{parsed.scheme}://{parsed.netloc}", device)
-        self.streams[session_id] = sess
-        return session_id, sess
-
-    def get_session(self, session_id: str) -> StreamSession | None:
-        return self.streams.get(session_id)
-
-    def stop_session(self, session_id: str) -> asyncio.Task | None:
-        """Stop a stream. Await the returned task to know its tuner is free.
-
-        The work runs in its own task so it still finishes when the caller is a
-        request that is being cancelled because the viewer disconnected.
-        """
-        sess = self.streams.pop(session_id, None)
-        if sess is None:
-            return None
-        task = asyncio.get_running_loop().create_task(self._teardown(sess))
-        self._teardowns.add(task)
-        task.add_done_callback(self._teardowns.discard)
-        return task
-
-    def stop_all_sessions(self) -> None:
-        for session_id in list(self.streams):
-            self.stop_session(session_id)
-
-    async def wait_to_restart(self, session_id: str, sess: StreamSession) -> bool:
-        """Wait after FFmpeg exited. Returns False if it should stay stopped."""
-        if self.streams.get(session_id) is not sess:
-            return False
-        delay = sess.next_restart_delay()
-        if delay is None:
-            log.error("FFmpeg keeps exiting; giving up on this stream")
-            return False
-        log.warning("FFmpeg exited (code %s); restarting in %ss", sess.proc.poll(), delay)
-        await asyncio.sleep(delay)
-        # The viewer may have left in the meantime
-        return self.streams.get(session_id) is sess
-
-    async def _teardown(self, sess: StreamSession) -> None:
-        if sess.proc:
-            await asyncio.to_thread(_stop_process, sess.proc)
-        if sess.work_dir:
-            await asyncio.to_thread(shutil.rmtree, sess.work_dir, ignore_errors=True)
-        if sess.stream.token:
-            try:
-                await self._send_to_device(
-                    sess.device, "DELETE", f"/player/sessions/{sess.stream.token}"
-                )
-            except REQUEST_ERRORS as e:
-                log.warning("Could not release a stream on the Tablo (%s)", describe_error(e))
-
-    async def _renew(self, sess: StreamSession) -> None:
-        try:
-            await self._send_to_device(
-                sess.device, "POST", f"/player/sessions/{sess.stream.token}/keepalive"
-            )
-            sess.renewed_at = time.monotonic()
-            sess.failed_renewals = 0
-        except REQUEST_ERRORS as e:
-            sess.failed_renewals += 1
-            # Once is enough: repeats would push everything else out of the log
-            if sess.failed_renewals == 1:
-                log.warning("Could not renew a stream on the Tablo (%s)", describe_error(e))
-
-    async def check_streams(self) -> None:
-        """Renew the streams being watched and stop the abandoned ones."""
-        due = []
-        for session_id, sess in list(self.streams.items()):
-            if time.monotonic() - sess.last_used > STREAM_IDLE_TIMEOUT:
-                log.info("Stopping a stream nobody is watching")
-                self.stop_session(session_id)
-            elif sess.renewal_due:
-                due.append(self._renew(sess))
-        await asyncio.gather(*due)
-
-    async def watch_streams(self) -> None:
-        while True:
-            await asyncio.sleep(STREAM_CHECK_INTERVAL)
-            try:
-                await self.check_streams()
-            except Exception:
-                log.exception("Stream check failed")
+    async def open_recording(self, path: str, quality: str) -> tuple[str, Viewer]:
+        device = self.require_device()
+        details = await self.request_device("GET", path)
+        return await self.streams.open_recording(
+            device, path, details["video_details"]["duration"], quality
+        )
 
     async def shutdown(self) -> None:
-        """Hand every tuner back before the process exits."""
-        self.stop_all_sessions()
-        if self._teardowns:
-            await asyncio.wait(self._teardowns, timeout=5)
+        await self.streams.shutdown()
         await self._http.aclose()
 
     async def request_device(self, method: str, path: str, body: str = "") -> dict:

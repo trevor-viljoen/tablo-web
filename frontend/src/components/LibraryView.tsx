@@ -1,7 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { api } from "../api/tablo";
+import { useState } from "react";
+import { api, type Recording } from "../api/tablo";
+import { StatusMessage } from "./StatusMessage";
+import { VideoPlayer } from "./VideoPlayer";
 
 export function LibraryView() {
+  const [playing, setPlaying] = useState<Recording | null>(null);
   const { data: recordings = [], isLoading, isError, refetch } = useQuery({
     queryKey: ["library"],
     queryFn: () => api.library(),
@@ -19,21 +23,20 @@ export function LibraryView() {
 
   if (isError) {
     return (
-      <div className="flex flex-col items-center justify-center py-48 gap-6 text-center">
-        <p className="text-red-400 font-bold">Failed to load recordings</p>
-        <button onClick={() => refetch()} className="px-6 py-2 rounded-xl glass text-sm hover:bg-white/5 transition">
-          Retry
-        </button>
-      </div>
+      <StatusMessage
+        title="Your recordings couldn't be loaded"
+        detail="Check that your Tablo is on and connected to the network."
+        onRetry={() => void refetch()}
+      />
     );
   }
 
   return (
-    <div className="grid gap-6" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))" }}>
+    <>
+    {playing && <VideoPlayer key={playing.path} recording={playing} onClose={() => setPlaying(null)} />}
+    <div className="grid gap-6" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(280px, 100%), 1fr))" }}>
       {recordings.length === 0 ? (
-        <div className="col-span-full py-48 text-center bg-white/5 rounded-3xl border border-white/5">
-          <p className="text-white/20 font-black tracking-widest uppercase">No Recordings Found</p>
-        </div>
+        <StatusMessage title="No recordings yet" detail="Shows you record on your Tablo appear here." />
       ) : (
         recordings.map((rec) => (
           <div key={rec.identifier} className="group flex flex-col bg-surface-raised border border-surface-border rounded-2xl overflow-hidden hover:border-accent/40 transition shadow-lg">
@@ -58,7 +61,10 @@ export function LibraryView() {
                 <span className="text-[10px] font-black text-white/20 uppercase tracking-widest">
                    {new Date(rec.start).toLocaleDateString()}
                 </span>
-                <button className="w-8 h-8 rounded-full bg-white/5 flex items-center justify-center hover:bg-accent hover:text-white transition text-white/40">
+                <button
+                  onClick={() => setPlaying(rec)}
+                  aria-label={`Play ${rec.title || "recording"}`}
+                  className="w-11 h-11 rounded-full bg-white/5 flex items-center justify-center hover:bg-accent hover:text-white transition text-white/70">
                   <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
                     <path d="M8 5v14l11-7z" />
                   </svg>
@@ -69,5 +75,6 @@ export function LibraryView() {
         ))
       )}
     </div>
+    </>
   );
 }

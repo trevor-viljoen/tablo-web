@@ -1,3 +1,5 @@
+import { getQuality } from "./quality";
+
 const BASE = "/api";
 
 export interface AuthStatus {
@@ -112,6 +114,13 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json();
 }
 
+/** Adds the quality chosen on this device, unless it is the server's default. */
+function withQuality(url: string, params: Record<string, string>): string {
+  const quality = getQuality();
+  const query = new URLSearchParams(quality === "standard" ? params : { ...params, quality }).toString();
+  return query ? `${url}?${query}` : url;
+}
+
 export const api = {
   status: () => req<AuthStatus>("/auth/status"),
 
@@ -139,13 +148,17 @@ export const api = {
 
   library: () => req<Recording[]>("/channels/library"),
 
-  startStream: (identifier: string, transcode?: boolean) => {
-    let url = `/stream/${identifier}`;
-    if (transcode !== undefined) {
-      url += `?transcode=${transcode}`;
-    }
-    return req<StreamStart>(url, { method: "POST" });
-  },
+  startStream: (identifier: string, transcode?: boolean) =>
+    req<StreamStart>(
+      withQuality(`/stream/${identifier}`, transcode === undefined ? {} : { transcode: String(transcode) }),
+      { method: "POST" }
+    ),
+
+  startRecording: (path: string) =>
+    req<StreamStart>(withQuality("/recordings/stream", { path }), { method: "POST" }),
+
+  keepStream: (sessionId: string) =>
+    req<{ ok: boolean }>(`/stream/${sessionId}/keepalive`, { method: "POST" }),
 
   stopStream: (sessionId: string) =>
     // keepalive lets the request finish even while the page is closing

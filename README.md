@@ -119,6 +119,7 @@ tablo-web exposes an HDHomeRun-compatible tuner interface so Plex and Jellyfin c
 - This application proxies sensitive requests to your local Tablo device.
 - Credentials (email/password) are stored locally in a `data/config.json` volume and are only used for authentication with the Tablo cloud API.
 - Live streams are proxied and transcoded locally on your server.
+- To keep the password out of that file, provide the account with Docker secrets instead: set `TABLO_EMAIL_FILE` and `TABLO_PASSWORD_FILE` on the backend to the secrets' paths (for example `/run/secrets/tablo_password`). `TABLO_EMAIL` and `TABLO_PASSWORD` also work. If an account is already saved, sign out once on the web page first.
 
 > ⚠️ **Do not expose tablo-web to the internet.** It is designed to run on a
 > trusted LAN only. The HTTP API has **no client-side authentication** — any

@@ -23,7 +23,7 @@ async def _retry_login() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    tasks = [asyncio.create_task(state.watch_streams())]
+    tasks = [asyncio.create_task(state.streams.run())]
     if not await state.restore_login():
         tasks.append(asyncio.create_task(_retry_login()))
     yield

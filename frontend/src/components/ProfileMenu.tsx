@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { api, type AuthStatus } from "../api/tablo";
+import { QUALITIES, getQuality, setQuality, type Quality } from "../api/quality";
 
 interface Props {
   email: string | null;
@@ -10,6 +11,7 @@ interface Props {
 
 export function ProfileMenu({ email, devices, activeSid, onLogout }: Props) {
   const [open, setOpen] = useState(false);
+  const [quality, setQualityState] = useState(getQuality);
   const [generating, setGenerating] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -51,6 +53,11 @@ export function ProfileMenu({ email, devices, activeSid, onLogout }: Props) {
     }
   }, []);
 
+  const changeQuality = (value: Quality) => {
+    setQuality(value);
+    setQualityState(value);
+  };
+
   const switchDevice = async (sid: string) => {
     await api.selectDevice(sid);
     // Channels, guide and recordings all belong to one Tablo, so start afresh
@@ -65,14 +72,15 @@ export function ProfileMenu({ email, devices, activeSid, onLogout }: Props) {
     <div className="relative" ref={ref}>
       <button
         onClick={() => setOpen(v => !v)}
-        className="w-9 h-9 rounded-full flex items-center justify-center text-xs font-black text-white/70 hover:text-white transition border border-white/10 hover:border-white/20 bg-white/5 hover:bg-white/10"
+        aria-expanded={open}
+        className="w-11 h-11 rounded-full flex items-center justify-center text-xs font-black text-white/70 hover:text-white transition border border-white/10 hover:border-white/20 bg-white/5 hover:bg-white/10"
         title="Account"
       >
         {initials}
       </button>
 
       {open && (
-        <div className="absolute right-0 top-11 w-64 rounded-2xl bg-surface-raised border border-white/10 shadow-2xl shadow-black/60 z-50 overflow-hidden">
+        <div className="absolute right-0 top-12 w-64 rounded-2xl bg-surface-raised border border-white/10 shadow-2xl shadow-black/60 z-50 overflow-hidden">
           {email && (
             <div className="px-4 py-3 border-b border-white/5">
               <p className="text-[10px] font-black text-white/30 uppercase tracking-widest mb-0.5">Signed in as</p>
@@ -93,10 +101,20 @@ export function ProfileMenu({ email, devices, activeSid, onLogout }: Props) {
                 </select>
               </label>
             )}
+            <label className="block px-3 pt-1 pb-3 text-xs text-white/70">
+              Video quality
+              <select
+                value={quality}
+                onChange={e => changeQuality(e.target.value as Quality)}
+                className="mt-1 w-full h-11 px-3 rounded-xl bg-surface-overlay border border-white/10 text-sm text-white"
+              >
+                {QUALITIES.map(q => <option key={q.value} value={q.value}>{q.label}</option>)}
+              </select>
+            </label>
             <button
               onClick={generateDebugReport}
               disabled={generating}
-              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-white/70 hover:text-white hover:bg-white/5 transition text-left disabled:opacity-50 disabled:cursor-wait"
+              className="w-full flex items-center gap-3 px-3 min-h-11 rounded-xl text-sm text-white/70 hover:text-white hover:bg-white/5 transition text-left disabled:opacity-50 disabled:cursor-wait"
             >
               <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
@@ -108,7 +126,7 @@ export function ProfileMenu({ email, devices, activeSid, onLogout }: Props) {
 
             <button
               onClick={() => { setOpen(false); onLogout(); }}
-              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-red-400/80 hover:text-red-400 hover:bg-red-500/10 transition text-left"
+              className="w-full flex items-center gap-3 px-3 min-h-11 rounded-xl text-sm text-red-400/80 hover:text-red-400 hover:bg-red-500/10 transition text-left"
             >
               <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />

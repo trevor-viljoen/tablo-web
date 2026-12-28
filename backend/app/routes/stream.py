@@ -1,4 +1,4 @@
-"""Minimal working version."""
+"""Browser playback: start and stop streams, and serve their video."""
 
 import asyncio
 import contextlib
@@ -7,24 +7,20 @@ import os
 import shutil
 import signal
 import subprocess
-from collections.abc import Callable
-from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
-from ..state import StreamSession, describe_error, state
+from ..state import state
+from ..streaming import QUALITIES, RECORDING_PATH, TRANSCODE_DIR, Viewer, describe_error
 
 router = APIRouter(tags=["stream"])
 
 log = logging.getLogger(__name__)
 
-TRANSCODE_DIR = Path("/tmp/tablo_transcode")
 TRANSCODE_DIR.mkdir(exist_ok=True)
-
-MAX_TRANSCODE_SESSIONS = 4
 
 # Kill any FFmpeg processes left over from a previous run and wipe stale dirs.
 # After a container restart no sessions exist but old FFmpeg processes
@@ -48,118 +44,122 @@ def _startup_cleanup():
 _startup_cleanup()
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# TRANSCODED
-# ─────────────────────────────────────────────────────────────────────────────
+NO_CACHE = {"Access-Control-Allow-Origin": "*", "Cache-Control": "no-cache, no-store"}
 
-@router.get("/transcoded/{session_id}/{path:path}")
-async def transcoded_stream(session_id: str, path: str, request: Request):
-    # Security: Ensure session_id is a valid hex string to prevent path traversal
-    if not all(c in "0123456789abcdefABCDEF" for c in session_id):
-        raise HTTPException(400, "Invalid session ID")
 
-    sess = state.get_session(session_id)
-    if sess:
-        sess.touch()
+def _require_auth() -> None:
+    if not state.is_authenticated:
+        raise HTTPException(status_code=401, detail="Not authenticated")
 
-    session_dir = TRANSCODE_DIR / session_id
-    # Security: Normalize path and prevent traversing out of session_dir
+
+def _check_quality(quality: str) -> None:
+    if quality not in QUALITIES:
+        raise HTTPException(status_code=422, detail=f"Quality must be one of: {', '.join(QUALITIES)}")
+
+
+def _viewer(session_id: str) -> Viewer:
+    viewer = state.streams.get(session_id)
+    if viewer is None:
+        raise HTTPException(status_code=404, detail="Stream session not found")
+    viewer.touch()
+    return viewer
+
+
+# ---------------------------------------------------------------------------
+# Transcoded video
+# ---------------------------------------------------------------------------
+
+@router.get("/transcoded/{session_id}/playlist.m3u8")
+async def transcoded_playlist(session_id: str):
+    transcode = _viewer(session_id).transcode
+    playlist = await transcode.playlist() if transcode else None
+    if playlist is None:
+        raise HTTPException(status_code=404, detail="FFmpeg has not produced any video")
+    return Response(playlist, media_type="application/vnd.apple.mpegurl", headers=NO_CACHE)
+
+
+@router.get("/transcoded/{session_id}/{number}.ts")
+async def transcoded_segment(session_id: str, number: str):
+    # Digits only, so this can't be used to reach other files
+    if not (number.isascii() and number.isdigit()):
+        raise HTTPException(status_code=400, detail="Invalid path")
+    transcode = _viewer(session_id).transcode
+    path = await transcode.segment(number) if transcode else None
+    if path is None:
+        raise HTTPException(status_code=404, detail="Video segment not available")
+    return FileResponse(path, media_type="video/mp2t", headers={"Access-Control-Allow-Origin": "*"})
+
+
+# ---------------------------------------------------------------------------
+# Start and stop
+# ---------------------------------------------------------------------------
+
+def _started(session_id: str, transcoded: bool) -> dict:
+    # Root-relative paths, so they work through the frontend's proxy
+    proxy_url = f"/api/hls/{session_id}/playlist.m3u8"
+    return {
+        "session_id": session_id,
+        "proxy_url": proxy_url,
+        "stream_url": f"/api/transcoded/{session_id}/playlist.m3u8" if transcoded else proxy_url,
+        "transcoded": transcoded,
+    }
+
+
+@router.post("/recordings/stream")
+async def start_recording(path: str = Query(...), quality: str = Query(default="standard")):
+    _require_auth()
+    _check_quality(quality)
+    if not RECORDING_PATH.fullmatch(path):
+        raise HTTPException(status_code=400, detail="Not a recording")
     try:
-        file_path = (session_dir / path).resolve()
-        if not file_path.is_relative_to(session_dir.resolve()):
-            raise ValueError("Traversal attempt")
-    except (OSError, ValueError) as e:
-        raise HTTPException(400, "Invalid path") from e
+        session_id, _ = await state.open_recording(path, quality)
+    except Exception as e:
+        raise HTTPException(
+            status_code=502, detail=f"Could not open the recording ({describe_error(e)})"
+        ) from e
+    return _started(session_id, transcoded=True)
 
-    # Wait up to 10 seconds (async) for the manifest to appear if it's the playlist
-    if path == "playlist.m3u8" and not file_path.exists():
-        for _ in range(20):
-            if file_path.exists():
-                break
-            await asyncio.sleep(0.5)
-
-    if not file_path.exists() or not file_path.is_file():
-        # Check if FFmpeg is still alive to provide a better error
-        proc = sess.proc if sess else None
-        status = "unknown"
-        if proc:
-            status = "alive" if proc.poll() is None else f"exited with {proc.returncode}"
-        raise HTTPException(404, f"File not found: {path} (Transcoder: {status})")
-
-    # Official HLS media type
-    hls_type = "application/vnd.apple.mpegurl"
-
-    if path.endswith(".m3u8"):
-        # Return 200 (not 206) — HLS players expect 200 for playlists
-        return Response(
-            content=file_path.read_bytes(),
-            media_type=hls_type,
-            headers={
-                "Access-Control-Allow-Origin": "*",
-                "Cache-Control": "no-cache, no-store",
-                "Content-Disposition": "inline",
-            },
-        )
-    elif path.endswith(".ts"):
-        return FileResponse(
-            file_path,
-            media_type="video/mp2t",
-            headers={"Access-Control-Allow-Origin": "*"}
-        )
-
-    return FileResponse(file_path, headers={"Access-Control-Allow-Origin": "*"})
-
-
-# ---------------------------------------------------------------------------
-# Start stream (with smart transcoding)
-# ---------------------------------------------------------------------------
 
 @router.post("/stream/{identifier}")
 async def start_stream(
     identifier: str,
-    request: Request,
-    transcode: bool = Query(default=False)
+    transcode: bool = Query(default=False),
+    quality: str = Query(default="standard"),
 ):
-    if not state.is_authenticated:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-
+    _require_auth()
+    _check_quality(quality)
     try:
-        session_id, sess = await state.start_stream(identifier)
+        session_id, viewer = await state.streams.open_channel(state.require_device(), identifier)
     except RuntimeError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Stream error: {e}") from e
 
-    # NOTE: We use root-relative paths for the frontend so it works through the proxy
     if transcode:
         try:
-            await start_transcoder(session_id, sess)
-        except Exception as e:
-            state.stop_session(session_id)
-            raise HTTPException(status_code=500, detail=f"Could not start FFmpeg: {type(e).__name__}") from e
-        stream_url = f"/api/transcoded/{session_id}/playlist.m3u8"
-    else:
-        stream_url = f"/api/hls/{session_id}/playlist.m3u8"
-
-    return {
-        "session_id": session_id,
-        "proxy_url": f"/api/hls/{session_id}/playlist.m3u8",
-        "stream_url": stream_url,
-        "transcoded": transcode
-    }
+            await state.streams.transcode_live(viewer, quality)
+        except OSError as e:
+            state.streams.close(session_id)
+            raise HTTPException(
+                status_code=500, detail=f"Could not start FFmpeg: {type(e).__name__}"
+            ) from e
+    return _started(session_id, transcode)
 
 
-# ---------------------------------------------------------------------------
-# Stop stream + cleanup
-# ---------------------------------------------------------------------------
+@router.post("/stream/{session_id}/keepalive")
+async def keep_stream(session_id: str):
+    """Sent by open players, which make no other requests while paused."""
+    _require_auth()
+    _viewer(session_id)
+    return {"ok": True}
+
 
 @router.delete("/stream/{session_id}")
 async def stop_stream(session_id: str):
-    if not state.is_authenticated:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    if teardown := state.stop_session(session_id):
+    _require_auth()
+    if closing := state.streams.close(session_id):
         # Shielded so the tuner is still released if this request is dropped
-        await asyncio.shield(teardown)
+        await asyncio.shield(closing)
     return {"ok": True}
 
 
@@ -169,17 +169,14 @@ async def stop_stream(session_id: str):
 
 @router.get("/hls/{session_id}/{path:path}")
 async def hls_proxy(session_id: str, path: str, request: Request):
-    sess = state.get_session(session_id)
-    if sess is None:
-        raise HTTPException(status_code=404, detail="Stream session not found")
-    sess.touch()
+    source = _viewer(session_id).source
 
     if path == "playlist.m3u8":
-        target_url = sess.stream.playlist_url
+        target_url = source.stream.playlist_url
     else:
         # Preserve tokens if passed as query params
         query = str(request.url.query)
-        target_url = sess.base_url + "/" + path.lstrip("/")
+        target_url = source.base_url + "/" + path.lstrip("/")
         if query:
             target_url += "?" + query
 
@@ -305,93 +302,19 @@ def _rewrite_manifest(manifest: str, session_id: str, playlist_url: str) -> str:
 
 @router.get("/transcode/status/{session_id}")
 async def transcode_status(session_id: str):
-    if not state.is_authenticated:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    sess = state.get_session(session_id)
-    proc = sess.proc if sess else None
-    session_dir = TRANSCODE_DIR / session_id
+    _require_auth()
+    viewer = state.streams.get(session_id)
+    transcode = viewer.transcode if viewer else None
+    if not transcode or not transcode.runner:
+        return {"status": "inactive", "log": ""}
 
-    log_content = ""
-    log_file = session_dir / "ffmpeg.log"
-    if log_file.exists():
-        try:
-            # Get last 20 lines of log
-            lines = log_file.read_text().splitlines()
-            log_content = "\n".join(lines[-20:])
-        except (OSError, ValueError) as e:
-            log_content = f"Log not readable: {type(e).__name__}"
-
-    if not proc:
-        return {"status": "inactive", "log": log_content}
-
+    try:
+        lines = transcode.log_file.read_text(errors="replace").splitlines()
+    except OSError as e:
+        lines = [f"Log not readable: {type(e).__name__}"]
     return {
-        "status": "active" if proc.poll() is None else "stopped",
-        "return_code": proc.returncode,
-        "files": [f.name for f in session_dir.glob("*") if f.is_file()],
-        "log": log_content
+        "status": "active" if transcode.runner.alive else "stopped",
+        "return_code": transcode.runner.proc.returncode,
+        "files": [f.name for f in transcode.dir.glob("*") if f.is_file()],
+        "log": "\n".join(lines[-20:]),
     }
-
-
-# ---------------------------------------------------------------------------
-# Start FFmpeg
-# ---------------------------------------------------------------------------
-
-async def start_transcoder(session_id: str, sess: StreamSession):
-    # At the limit, stop whichever stream has gone longest without a viewer
-    transcoding = {k: v for k, v in state.streams.items() if v.work_dir}
-    if len(transcoding) >= MAX_TRANSCODE_SESSIONS:
-        stalest = min(transcoding, key=lambda k: transcoding[k].last_used)
-        if teardown := state.stop_session(stalest):
-            await asyncio.shield(teardown)
-
-    session_dir = TRANSCODE_DIR / session_id
-    session_dir.mkdir(exist_ok=True, parents=True)
-    sess.work_dir = session_dir
-
-    log_file = session_dir / "ffmpeg.log"
-
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
-        "-i", sess.stream.playlist_url,
-        # yadif: deinterlace 1080i OTA broadcast so browsers can render video
-        "-vf", "yadif",
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
-        "-maxrate", "2000k", "-bufsize", "4000k",
-        "-pix_fmt", "yuv420p", "-g", "60",
-        "-c:a", "aac", "-b:a", "128k", "-ac", "2",
-        "-f", "hls",
-        "-hls_time", "6",
-        "-hls_list_size", "6",
-        "-hls_segment_filename", "%03d.ts",
-        # Keep one continuous playlist if FFmpeg has to be restarted
-        "-hls_flags", "delete_segments+independent_segments+append_list+omit_endlist",
-        "-loglevel", "info",
-        "playlist.m3u8"
-    ]
-
-    log_file.write_text(
-        f"Starting FFmpeg for session {session_id}\n"
-        f"Input: {sess.stream.playlist_url}\n"
-        f"Command: {' '.join(cmd)}\n\n"
-    )
-
-    def launch():
-        with open(log_file, "a") as f:
-            sess.launch(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=session_dir)
-
-    launch()
-    sess.supervisor = asyncio.create_task(_keep_transcoding(session_id, sess, launch))
-
-
-async def _keep_transcoding(session_id: str, sess: StreamSession, launch: Callable[[], None]):
-    """Restart FFmpeg if it exits while the stream is still open."""
-    while state.get_session(session_id) is sess:
-        if sess.proc.poll() is None:
-            await asyncio.sleep(1)
-        elif await state.wait_to_restart(session_id, sess):
-            launch()
-        else:
-            # Without the session the player gets an error instead of a frozen picture
-            state.stop_session(session_id)

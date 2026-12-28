@@ -1,7 +1,6 @@
 """IPTV-compatible M3U playlist and XMLTV EPG for Plex / Jellyfin."""
 
 import asyncio
-import subprocess
 import time
 from datetime import datetime, timedelta
 from urllib.parse import quote, urlparse
@@ -11,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response, StreamingResponse
 
 from ..state import BAD_DATA, REQUEST_ERRORS, TABLO_IMAGE_PORT, state
+from ..streaming import FFMPEG_INPUT, Runner
 
 router = APIRouter(prefix="/api/iptv", tags=["iptv"])
 
@@ -24,7 +24,7 @@ _EPG_TTL = 14400  # seconds — 4 hours (EPG build fetches ~15k airings, worth k
 
 # Program-artwork resolver cache: parent object path -> (image_id | None, monotonic ts).
 # image_ids live on the series/movie object, not the airing, so the EPG embeds a
-# lazy /art?p=<parent_path> URL per programme and resolves it only when Jellyfin
+# lazy /art?p=<parent_path> URL per program and resolves it only when Jellyfin
 # actually fetches that program's image.
 _art_cache: dict[str, tuple[int | None, float]] = {}
 _ART_TTL = 86400  # seconds — 24h; series/movie artwork is effectively static
@@ -37,7 +37,7 @@ def _add_episode_ids(prog: Element, air: dict, start: datetime) -> None:
     episode. News and similar shows only have an ID for the whole show, ending
     in 0000, so the air time is added to keep their airings apart.
 
-    Jellyfin only offers series recording for programmes with an episode number,
+    Jellyfin only offers series recording for programs with an episode number,
     so those without one are numbered by date: season 2026, episode 1228.
     """
     program_id = air.get("program_id") or ""
@@ -115,7 +115,7 @@ async def _build_epg(base: str) -> tuple[bytes, bool]:
                     genres.insert(0, extra)
                 for genre in genres:
                     SubElement(prog, "category").text = genre
-                # Lazy artwork: Jellyfin resolves this only for programmes it
+                # Lazy artwork: Jellyfin resolves this only for programs it
                 # displays, so the 15k-airing build stays cheap.
                 art_path = air.get("art_path")
                 if art_path:
@@ -376,41 +376,38 @@ async def live_stream(identifier: str, request: Request):
         raise HTTPException(status_code=401, detail="Not authenticated")
 
     try:
-        session_id, sess = await state.start_stream(identifier)
+        viewer_id, viewer = await state.streams.open_channel(state.require_device(), identifier)
     except RuntimeError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Stream error: {e}") from e
 
-    cmd = [
-        "ffmpeg", "-y",
-        "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
-        "-i", sess.stream.playlist_url,
-        "-c", "copy",
-        "-f", "mpegts",
-        "pipe:1",
-    ]
-    pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL}
+    runner = viewer.runner = Runner(
+        [
+            *FFMPEG_INPUT, "-i", viewer.source.stream.playlist_url,
+            "-c", "copy",
+            "-f", "mpegts",
+            "pipe:1",
+        ]
+    )
     try:
-        sess.launch(cmd, **pipes)
+        runner.launch()
     except OSError as e:
-        state.stop_session(session_id)
-        raise HTTPException(status_code=500, detail=f"Could not start FFmpeg: {type(e).__name__}")
+        state.streams.close(viewer_id)
+        raise HTTPException(status_code=500, detail=f"Could not start FFmpeg: {type(e).__name__}") from e
 
     async def generate():
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         try:
             while True:
-                chunk = await loop.run_in_executor(None, sess.proc.stdout.read, 65536)
-                if not chunk:
-                    if not await state.wait_to_restart(session_id, sess):
-                        break
-                    sess.launch(cmd, **pipes)
-                    continue
-                sess.touch()
-                yield chunk
+                chunk = await loop.run_in_executor(None, runner.proc.stdout.read, 65536)
+                if chunk:
+                    viewer.touch()
+                    yield chunk
+                elif not await runner.restart():
+                    break
         finally:
-            state.stop_session(session_id)
+            state.streams.close(viewer_id)
 
     return StreamingResponse(
         generate(),

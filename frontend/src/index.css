@@ -12,6 +12,8 @@
 }
 
 @layer utilities {
+  .no-scrollbar { scrollbar-width: none; }
+  .no-scrollbar::-webkit-scrollbar { display: none; }
   .glass {
     background: rgba(255,255,255,0.04);
     backdrop-filter: blur(20px);
