@@ -1,6 +1,11 @@
 """Minimal working version."""
 
 import asyncio
+import contextlib
+import logging
+import os
+import shutil
+import signal
 import subprocess
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -12,6 +17,8 @@ from starlette.background import BackgroundTask
 from ..state import state
 
 router = APIRouter(tags=["stream"])
+
+log = logging.getLogger(__name__)
 
 TRANSCODE_DIR = Path("/tmp/tablo_transcode")
 TRANSCODE_DIR.mkdir(exist_ok=True)
@@ -26,21 +33,18 @@ MAX_TRANSCODE_SESSIONS = 4
 # and cause new sessions to time out waiting for their first playlist segment.
 def _startup_cleanup():
     try:
-        import signal
-        result = subprocess.run(["pgrep", "-f", "tablo_transcode"], capture_output=True, text=True)
+        result = subprocess.run(
+            ["pgrep", "-f", "tablo_transcode"], capture_output=True, text=True, check=False
+        )
+    except OSError:
+        log.warning("Could not look for leftover FFmpeg processes")
+    else:
         for pid in result.stdout.split():
-            try:
-                import os; os.kill(int(pid), signal.SIGKILL)
-            except Exception:
-                pass
-    except Exception:
-        pass
-    import shutil
+            # It may have exited by itself in the meantime
+            with contextlib.suppress(OSError):
+                os.kill(int(pid), signal.SIGKILL)
     for d in TRANSCODE_DIR.iterdir():
-        try:
-            shutil.rmtree(d)
-        except Exception:
-            pass
+        shutil.rmtree(d, ignore_errors=True)
 
 _startup_cleanup()
 
@@ -61,8 +65,8 @@ async def transcoded_stream(session_id: str, path: str, request: Request):
         file_path = (session_dir / path).resolve()
         if not str(file_path).startswith(str(session_dir.resolve())):
             raise ValueError("Traversal attempt")
-    except Exception:
-        raise HTTPException(400, "Invalid path")
+    except (OSError, ValueError) as e:
+        raise HTTPException(400, "Invalid path") from e
 
     # Wait up to 10 seconds (async) for the manifest to appear if it's the playlist
     if path == "playlist.m3u8" and not file_path.exists():
@@ -119,9 +123,9 @@ async def start_stream(
     try:
         session_id, sess = await state.start_stream(identifier)
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Stream error: {e}")
+        raise HTTPException(status_code=502, detail=f"Stream error: {e}") from e
 
     # NOTE: We use root-relative paths for the frontend so it works through the proxy
     if transcode:
@@ -155,15 +159,7 @@ async def stop_stream(session_id: str):
 
     session_dir = TRANSCODE_DIR / session_id
     if session_dir.exists():
-        for f in session_dir.glob("*"):
-            try:
-                f.unlink()
-            except Exception:
-                pass
-        try:
-            session_dir.rmdir()
-        except Exception:
-            pass
+        shutil.rmtree(session_dir, ignore_errors=True)
 
     state.stop_session(session_id)
     return {"ok": True}
@@ -270,7 +266,7 @@ async def hls_proxy(session_id: str, path: str, request: Request):
 
     except Exception as e:
         print(f"Proxy error for {target_url}: {e}")
-        raise HTTPException(status_code=502, detail=f"Proxy error: {e}")
+        raise HTTPException(status_code=502, detail=f"Proxy error: {e}") from e
 
 
 def _rewrite_manifest(manifest: str, session_id: str, playlist_url: str) -> str:
@@ -322,8 +318,8 @@ async def transcode_status(session_id: str):
             # Get last 20 lines of log
             lines = log_file.read_text().splitlines()
             log_content = "\n".join(lines[-20:])
-        except Exception:
-            pass
+        except (OSError, ValueError) as e:
+            log_content = f"Log not readable: {type(e).__name__}"
 
     if not proc:
         return {"status": "inactive", "log": log_content}
@@ -347,14 +343,10 @@ async def start_transcoder(session_id: str, input_url: str):
         try:
             oldest_proc.kill()
             oldest_proc.wait(timeout=2)
-        except Exception:
-            pass
+        except (OSError, subprocess.TimeoutExpired) as e:
+            log.warning("Could not stop FFmpeg (%s)", type(e).__name__)
         transcode_procs.pop(oldest_id, None)
-        import shutil
-        try:
-            shutil.rmtree(TRANSCODE_DIR / oldest_id)
-        except Exception:
-            pass
+        shutil.rmtree(TRANSCODE_DIR / oldest_id, ignore_errors=True)
 
     session_dir = TRANSCODE_DIR / session_id
     session_dir.mkdir(exist_ok=True, parents=True)
@@ -381,17 +373,18 @@ async def start_transcoder(session_id: str, input_url: str):
         "playlist.m3u8"
     ]
 
-    with open(log_file, "w") as f:
-        f.write(f"Starting FFmpeg for session {session_id}\n")
-        f.write(f"Input: {input_url}\n")
-        f.write(f"Command: {' '.join(cmd)}\n\n")
-        f.flush()
-        
-        proc = subprocess.Popen(
-            cmd,
-            stdout=f,
-            stderr=subprocess.STDOUT,
-            cwd=session_dir
-        )
+    def launch() -> subprocess.Popen:
+        with open(log_file, "w") as f:
+            f.write(f"Starting FFmpeg for session {session_id}\n")
+            f.write(f"Input: {input_url}\n")
+            f.write(f"Command: {' '.join(cmd)}\n\n")
+            f.flush()
 
-    transcode_procs[session_id] = proc
+            return subprocess.Popen(
+                cmd,
+                stdout=f,
+                stderr=subprocess.STDOUT,
+                cwd=session_dir
+            )
+
+    transcode_procs[session_id] = launch()

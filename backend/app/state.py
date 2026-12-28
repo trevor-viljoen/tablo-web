@@ -2,17 +2,25 @@
 
 import asyncio
 import json
+import logging
 import uuid
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Lock
 
 import httpx
-
 from tablo_api import TabloAuth, TabloClient
-from tablo_api.models import TabloDevice, TabloChannel, TabloStream
+from tablo_api.models import TabloChannel, TabloDevice, TabloStream
 
 CONFIG_PATH = Path("/data/config.json")
+
+log = logging.getLogger(__name__)
+
+# Reading something from data that isn't shaped as expected
+BAD_DATA = (AttributeError, KeyError, TypeError, ValueError)
+# A request to the Tablo or its cloud failing: network, HTTP status, an answer
+# that isn't JSON (ValueError), or no Tablo selected (RuntimeError)
+REQUEST_ERRORS = (httpx.HTTPError, httpx.InvalidURL, ValueError, RuntimeError)
 
 _lock = Lock()
 
@@ -56,8 +64,8 @@ class AppState:
             if email and password:
                 self.auth = TabloAuth(email, password)
                 self.email = email
-        except Exception:
-            pass
+        except (OSError, *BAD_DATA) as e:
+            log.warning("Could not read the saved account (%s)", type(e).__name__)
 
     def save_config(self, email: str, password: str) -> None:
         CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -193,7 +201,7 @@ class AppState:
             )
             resp.raise_for_status()
             channels = resp.json()
-        except Exception:
+        except REQUEST_ERRORS:
             return {}, []
 
         logo_map: dict = {}
@@ -245,8 +253,8 @@ class AppState:
                                 "genres": a.get("genres") or [],
                                 "kind": a.get("kind"),
                             }
-                except Exception:
-                    pass
+                except (*REQUEST_ERRORS, *BAD_DATA) as e:
+                    log.debug("Skipped a streaming channel (%s)", type(e).__name__)
                 return ident, None
 
         results = await asyncio.gather(*[fetch_one(i) for i in identifiers])
@@ -280,14 +288,14 @@ class AppState:
             async with sem:
                 try:
                     return path, await self.request_device("GET", path)
-                except Exception:
+                except REQUEST_ERRORS:
                     return path, None
 
         async def fetch_airing(path):
             async with sem:
                 try:
                     return await self.request_device("GET", path)
-                except Exception:
+                except REQUEST_ERRORS:
                     return None
 
         detail_results, airing_results = await asyncio.gather(
@@ -309,7 +317,7 @@ class AppState:
                 if ident and logo:
                     logo_map[ident] = logo
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         channel_airing_map: dict = {}
         for a in airing_results:
             if not a or "airing_details" not in a:
@@ -319,7 +327,7 @@ class AppState:
                 start_str = ad.get("datetime")
                 if not start_str:
                     continue
-                start = datetime.fromisoformat(start_str.replace("Z", "+00:00"))
+                start = datetime.fromisoformat(start_str)
                 duration = ad.get("duration", 0)
                 end = start + timedelta(seconds=duration)
                 if start <= now < end:
@@ -333,7 +341,7 @@ class AppState:
                             "genres": ad.get("genres") or [],
                             "kind": ad.get("event_type"),
                         }
-            except Exception:
+            except BAD_DATA:
                 continue
 
         return logo_map, path_to_ident, channel_airing_map
@@ -366,14 +374,14 @@ class AppState:
             async with sem:
                 try:
                     return path, await self.request_device("GET", path)
-                except Exception:
+                except REQUEST_ERRORS:
                     return path, None
 
         async def fetch_airing(path):
             async with sem:
                 try:
                     return await self.request_device("GET", path)
-                except Exception:
+                except REQUEST_ERRORS:
                     return None
 
         detail_results, airing_results = await asyncio.gather(
@@ -395,7 +403,7 @@ class AppState:
                 if ident and logo:
                     logo_map[ident] = logo
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         channel_airing_map: dict = {}
         for a in airing_results:
             if not a or "airing_details" not in a:
@@ -405,7 +413,7 @@ class AppState:
                 start_str = ad.get("datetime")
                 if not start_str:
                     continue
-                start = datetime.fromisoformat(start_str.replace("Z", "+00:00"))
+                start = datetime.fromisoformat(start_str)
                 duration = ad.get("duration", 0)
                 end = start + timedelta(seconds=duration)
                 if start <= now < end:
@@ -419,7 +427,7 @@ class AppState:
                             "genres": ad.get("genres") or [],
                             "kind": ad.get("event_type"),
                         }
-            except Exception:
+            except BAD_DATA:
                 continue
 
         # Merge cloud logos as fallback (local logos take priority)
@@ -502,11 +510,11 @@ class AppState:
             logo_map, path_to_ident, channel_to_airings, cloud_airing_map = await asyncio.wait_for(
                 self._build_grid_enrichment(), timeout=90
             )
-        except Exception as e:
+        except (*REQUEST_ERRORS, *BAD_DATA, TimeoutError) as e:
             print(f"[guide-live] Phase 3 failed: {type(e).__name__}: {e}")
             return
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         def _current_airing(airings: list) -> dict | None:
             for air in airings:
@@ -514,12 +522,12 @@ class AppState:
                 if not start_str:
                     continue
                 try:
-                    start = datetime.fromisoformat(start_str.replace("Z", "+00:00"))
+                    start = datetime.fromisoformat(start_str)
                     end = start + timedelta(seconds=air.get("duration") or 0)
                     if start <= now < end:
                         return air
-                except Exception:
-                    pass
+                except BAD_DATA:
+                    continue
             return None
 
         for c in channels:
@@ -536,7 +544,7 @@ class AppState:
         import asyncio
         try:
             paths = await self.request_device("GET", "/recordings/airings")
-        except Exception:
+        except REQUEST_ERRORS:
             return []
 
         async def fetch_recording(path):
@@ -553,7 +561,7 @@ class AppState:
                     "duration": ad.get("duration"),
                     "thumbnail": None # Could resolve series image later
                 }
-            except Exception:
+            except (*REQUEST_ERRORS, *BAD_DATA):
                 return None
 
         # Fetch first 50 recordings for now to keep it snappy
@@ -598,14 +606,14 @@ class AppState:
             async with sem:
                 try:
                     return await self.request_device("GET", path)
-                except Exception:
+                except REQUEST_ERRORS:
                     return None
 
         async def fetch_airing(path):
             async with sem:
                 try:
                     return await self.request_device("GET", path)
-                except Exception:
+                except REQUEST_ERRORS:
                     return None
 
         details, airing_details = await asyncio.gather(
@@ -722,7 +730,7 @@ class AppState:
             logo_map, path_to_ident, channel_to_airings, cloud_airing_map = await asyncio.wait_for(
                 self._build_grid_enrichment(), timeout=90
             )
-        except Exception as e:
+        except (*REQUEST_ERRORS, *BAD_DATA, TimeoutError) as e:
             print(f"[guide-grid] Phase 2 failed: {type(e).__name__}: {e}")
             return
         for c in channels:

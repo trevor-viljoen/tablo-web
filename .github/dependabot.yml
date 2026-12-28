@@ -1,0 +1,10 @@
+version: 2
+updates:
+  # Ruff is pinned, so review new releases here. CI runs on each update's pull
+  # request and shows what the new version would flag before it reaches main.
+  - package-ecosystem: pip
+    directory: /backend
+    schedule:
+      interval: monthly
+    allow:
+      - dependency-name: ruff

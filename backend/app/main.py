@@ -1,14 +1,18 @@
 import json
+import logging
 from contextlib import asynccontextmanager
 
+import requests
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from tablo_api.auth import TabloAuthError
 
 from . import log_buffer as _log_buffer
 from .routes import auth, channels, iptv, stream
-from .state import state, CONFIG_PATH
+from .state import BAD_DATA, CONFIG_PATH, state
 
 _log_buffer.install()
+log = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -17,8 +21,8 @@ async def lifespan(app: FastAPI):
             cfg = json.loads(CONFIG_PATH.read_text())
             if cfg.get("email") and cfg.get("password"):
                 await state.login(cfg["email"], cfg["password"])
-        except Exception:
-            pass
+        except (requests.RequestException, TabloAuthError, OSError, *BAD_DATA) as e:
+            log.warning("Could not sign in with the saved account (%s)", type(e).__name__)
     yield
     await state.http.aclose()
 

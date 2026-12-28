@@ -10,8 +10,8 @@ class _BufferHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         try:
             recent_logs.append(self.format(record))
-        except Exception:
-            pass
+        except (TypeError, ValueError):
+            self.handleError(record)
 
 
 def install() -> None:

@@ -1,6 +1,7 @@
 """IPTV-compatible M3U playlist and XMLTV EPG for Plex / Jellyfin."""
 
 import asyncio
+import logging
 import subprocess
 import time
 from datetime import datetime, timedelta
@@ -10,9 +11,11 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response, StreamingResponse
 
-from ..state import state
+from ..state import BAD_DATA, REQUEST_ERRORS, state
 
 router = APIRouter(prefix="/api/iptv", tags=["iptv"])
+
+log = logging.getLogger(__name__)
 
 # EPG cache — generated once, refreshed in background every 15 minutes
 _epg_cache: bytes = b""
@@ -63,7 +66,7 @@ async def _build_epg(base: str) -> bytes:
             if not start_str:
                 continue
             try:
-                start_dt = datetime.fromisoformat(start_str.replace("Z", "+00:00"))
+                start_dt = datetime.fromisoformat(start_str)
                 stop_dt = start_dt + timedelta(seconds=air.get("duration") or 3600)
                 fmt = "%Y%m%d%H%M%S %z"
                 prog = SubElement(
@@ -85,7 +88,7 @@ async def _build_epg(base: str) -> bytes:
                         prog, "icon",
                         src=f"{base}/api/iptv/art?p={quote(art_path, safe='')}",
                     )
-            except Exception:
+            except BAD_DATA:
                 continue
 
     return (
@@ -196,7 +199,7 @@ async def program_art(p: str = Query(...)):
                 if img.get("image_id"):
                     image_id = img["image_id"]
                     break
-        except Exception:
+        except (*REQUEST_ERRORS, *BAD_DATA):
             image_id = None
         _art_cache[p] = (image_id, now)
 
@@ -214,7 +217,7 @@ async def _tuner_count() -> int:
     try:
         info = await state.request_device("GET", "/server/info")
         return int(info.get("model", {}).get("tuners", 4))
-    except Exception:
+    except (*REQUEST_ERRORS, *BAD_DATA):
         return 4
 
 
@@ -318,6 +321,21 @@ async def hdhr_lineup_alias(request: Request):
     return await hdhr_lineup(request)
 
 
+def _start_remux(playlist_url: str) -> subprocess.Popen:
+    return subprocess.Popen(
+        [
+            "ffmpeg", "-y",
+            "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
+            "-i", playlist_url,
+            "-c", "copy",
+            "-f", "mpegts",
+            "pipe:1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 @router.get("/live/{identifier}")
 async def live_stream(identifier: str, request: Request):
     """Stream a channel as raw MPEG-TS.
@@ -333,24 +351,13 @@ async def live_stream(identifier: str, request: Request):
     try:
         session_id, sess = await state.start_stream(identifier)
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Stream error: {e}")
+        raise HTTPException(status_code=502, detail=f"Stream error: {e}") from e
 
     playlist_url = sess.stream.playlist_url
 
-    proc = subprocess.Popen(
-        [
-            "ffmpeg", "-y",
-            "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
-            "-i", playlist_url,
-            "-c", "copy",
-            "-f", "mpegts",
-            "pipe:1",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
+    proc = _start_remux(playlist_url)
 
     async def generate():
         loop = asyncio.get_event_loop()
@@ -364,8 +371,8 @@ async def live_stream(identifier: str, request: Request):
             try:
                 proc.kill()
                 proc.wait()
-            except Exception:
-                pass
+            except OSError as e:
+                log.warning("Could not stop FFmpeg (%s)", type(e).__name__)
             state.stop_session(session_id)
 
     return StreamingResponse(
