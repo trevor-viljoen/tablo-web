@@ -65,13 +65,17 @@ def tablo(monkeypatch):
         return app_state.device[path]
 
     async def no_cloud():
-        return {}, {}
+        return {}, {}, True
+
+    async def no_cloud_channels():
+        return {}, []
 
     async def channels(*_, **__):
         return [TabloChannel(identifier="c1", call_sign="WABC", major=2, minor=1, network="ABC", kind="ota")]
 
     app_state.request_device = request_device
-    app_state._fetch_cloud_data = app_state._fetch_cloud_channels = no_cloud
+    app_state._fetch_cloud_data = no_cloud
+    app_state._fetch_cloud_channels = no_cloud_channels
     app_state.channels = channels
     app_state.active_device = TabloDevice.model_construct(sid="S1", name="T", local_url="http://192.0.2.10:8887")
     monkeypatch.setattr(iptv, "state", app_state)
@@ -109,6 +113,31 @@ async def test_incomplete_guide_is_not_cached(tablo):
     assert tablo._grid_cache is None
 
     tablo.device["/a/1"] = DEVICE["/a/1"]
+    await tablo.get_grid_guide()
+    assert tablo._grid_cache is not None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failing", ["channels/", "airings/"])
+async def test_guide_without_streaming_channels_is_shown_but_not_cached(tablo, failing):
+    def cloud(request):
+        if request.url.path.endswith(failing):
+            return httpx.Response(503)
+        if request.url.path.endswith("airings/"):
+            return httpx.Response(200, json=[{"title": "Movie", "kind": "movieAiring"}])
+        return httpx.Response(200, json=[{"identifier": "c9"}])
+
+    del tablo._fetch_cloud_data, tablo._fetch_cloud_channels
+    tablo.active_device = TabloDevice.model_construct(
+        sid="S1", local_url="http://192.0.2.10:8887", lighthouse_token="l", account_token="a"
+    )
+    tablo._http = httpx.AsyncClient(transport=httpx.MockTransport(cloud))
+    assert len((await tablo.get_grid_guide())[0]["airings"]) == 4
+    assert tablo._grid_cache is None
+    # Live TV still shows its channels
+    assert [line async for line in tablo.stream_guide_data()]
+
+    failing = "nothing"
     await tablo.get_grid_guide()
     assert tablo._grid_cache is not None
 

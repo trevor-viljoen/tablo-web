@@ -161,14 +161,19 @@ class Source:
         parsed = urlparse(stream.playlist_url)
         self.base_url = f"{parsed.scheme}://{parsed.netloc}"
         self.renewed_at = time.monotonic()
+        self.failed_renewals = 0
 
     @property
     def renewal_due(self) -> bool:
         interval = self.stream.keepalive or 0
         if not self.stream.token or interval <= 0:
             return False
-        # Halfway through leaves time to retry before the Tablo gives up on it
-        return time.monotonic() - self.renewed_at >= interval / 2
+        # Halfway through leaves time to retry before the Tablo gives up on it.
+        # Retries wait longer each time, as some Tablos may never accept this.
+        wait = interval / 2
+        for attempt in range(self.failed_renewals):
+            wait += min(CHECK_INTERVAL * 2**attempt, interval)
+        return time.monotonic() - self.renewed_at >= wait
 
 
 class Transcode:
@@ -478,8 +483,12 @@ class StreamManager:
         try:
             await self._send(source.device, "POST", f"/player/sessions/{source.stream.token}/keepalive")
             source.renewed_at = time.monotonic()
+            source.failed_renewals = 0
         except (httpx.HTTPError, httpx.InvalidURL) as e:
-            log.warning("Could not renew a stream on the Tablo (%s)", describe_error(e))
+            source.failed_renewals += 1
+            # Once is enough: repeats would push everything else out of the log
+            if source.failed_renewals == 1:
+                log.warning("Could not renew a stream on the Tablo (%s)", describe_error(e))
 
     async def check(self) -> None:
         """Drop viewers who left, renew what is being watched, pause idle work."""

@@ -10,6 +10,7 @@ from tablo_api.models import TabloDevice, TabloStream
 
 from app import streaming
 from app.streaming import (
+    CHECK_INTERVAL,
     KEEP_BEHIND,
     MAX_AHEAD,
     MAX_TRANSCODES,
@@ -116,8 +117,19 @@ async def test_failed_renewal_is_retried_and_never_logs_the_token(streams, caplo
     streams.fail = True
     await streams.check()
     await streams.check()
-    assert len(streams.calls) == 2
     assert "HTTP 500" in caplog.text
+    assert len(streams.calls) == 1
+
+    for _ in range(360):  # an hour of checks, ten seconds apart
+        viewer.source.renewed_at -= CHECK_INTERVAL
+        await streams.check()
+    assert 20 < len(streams.calls) < 40
+    assert caplog.text.count("Could not renew") == 1
+
+    streams.fail = False
+    viewer.source.renewed_at -= 3600
+    await streams.check()
+    assert viewer.source.failed_renewals == 0
     assert "tok1" not in caplog.text
 
 
