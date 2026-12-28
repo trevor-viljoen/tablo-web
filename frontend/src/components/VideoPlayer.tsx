@@ -11,7 +11,6 @@ interface Props {
 export function VideoPlayer({ channel, onClose }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const { load, destroy, error: playerError } = usePlayer(videoRef);
-  const [sessionId, setSessionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(true);
@@ -23,6 +22,7 @@ export function VideoPlayer({ channel, onClose }: Props) {
   // Start stream on mount
   useEffect(() => {
     let cancelled = false;
+    let sessionId: string | null = null;
 
     // OTA broadcasts are encoded as MPEG-2 video. No browser's MSE implementation
     // supports MPEG-2 video decoding — hls.js can demux the container but the
@@ -30,8 +30,12 @@ export function VideoPlayer({ channel, onClose }: Props) {
     const transcode = channel.kind === "ota" ? true : undefined;
     api.startStream(channel.identifier, transcode)
       .then(({ session_id, stream_url }) => {
-        if (cancelled) return;
-        setSessionId(session_id);
+        if (cancelled) {
+          // The server may have created a session while the request was pending.
+          api.stopStream(session_id).catch(() => {});
+          return;
+        }
+        sessionId = session_id;
         load(stream_url);
         setLoading(false);
       })
@@ -45,15 +49,9 @@ export function VideoPlayer({ channel, onClose }: Props) {
     return () => {
       cancelled = true;
       destroy();
-    };
-  }, [channel.identifier, load, destroy]);
-
-  // Stop stream on unmount
-  useEffect(() => {
-    return () => {
       if (sessionId) api.stopStream(sessionId).catch(() => {});
     };
-  }, [sessionId]);
+  }, [channel.identifier, channel.kind, load, destroy]);
 
   const toggleMute = useCallback(() => {
     const video = videoRef.current;
