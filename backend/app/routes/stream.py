@@ -133,7 +133,7 @@ async def start_stream(
     except RuntimeError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Stream error: {e}") from e
+        raise HTTPException(status_code=502, detail=f"Stream error: {describe_error(e)}") from e
 
     if transcode:
         try:

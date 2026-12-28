@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from ..log_buffer import recent_logs
 from ..state import state
+from ..streaming import describe_error
 
 router = APIRouter(prefix="/api/channels", tags=["channels"])
 
@@ -92,7 +93,7 @@ async def get_guide():
     try:
         return await state.get_guide_data()
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Guide error: {e}") from e
+        raise HTTPException(status_code=502, detail=f"Guide error: {describe_error(e)}") from e
 
 
 @router.get("/guide-grid/stream")
@@ -113,7 +114,7 @@ async def get_guide_grid():
     try:
         return await state.get_grid_guide()
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Guide grid error: {e}") from e
+        raise HTTPException(status_code=502, detail=f"Guide grid error: {describe_error(e)}") from e
 
 
 @router.get("/library")
@@ -123,7 +124,7 @@ async def get_library():
     try:
         return await state.get_recordings()
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Library error: {e}") from e
+        raise HTTPException(status_code=502, detail=f"Library error: {describe_error(e)}") from e
 
 
 @router.get("/recording-image/{image_id}")
@@ -147,7 +148,7 @@ async def list_channels(refresh: bool = Query(False), include_ott: bool = Query(
     except RuntimeError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Tablo error: {e}") from e
+        raise HTTPException(status_code=502, detail=f"Tablo error: {describe_error(e)}") from e
 
     return [
         ChannelOut(

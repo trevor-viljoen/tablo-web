@@ -61,11 +61,17 @@ FFMPEG_INPUT = ["ffmpeg", "-y", "-protocol_whitelist", "file,http,https,tcp,tls,
 SendToDevice = Callable[[TabloDevice, str, str], Awaitable[httpx.Response]]
 
 
+class TabloUnavailable(Exception):
+    """The Tablo or its online service failed. The message is safe to show."""
+
+
 def describe_error(e: Exception) -> str:
-    """Summarize an error without its URL, which can contain a stream token."""
-    if isinstance(e, httpx.HTTPStatusError):
-        return f"HTTP {e.response.status_code}"
-    return type(e).__name__
+    """Summarize an error without its URL, which can contain a private token."""
+    if isinstance(e, TabloUnavailable):
+        return str(e)
+    # Both httpx and requests keep the reply here
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    return f"HTTP {status}" if status else type(e).__name__
 
 
 def encode_args(quality: str) -> list[str]:
@@ -508,8 +514,9 @@ class StreamManager:
             await asyncio.sleep(CHECK_INTERVAL)
             try:
                 await self.check()
-            except Exception:
-                log.exception("Stream check failed")
+            except Exception as e:  # noqa: BLE001 - one failure must not end the cleanup
+                # No traceback, because its last line can contain a private token
+                log.error("Stream check failed (%s)", describe_error(e))
 
     async def shutdown(self) -> None:
         """Hand every tuner back before the process exits."""
