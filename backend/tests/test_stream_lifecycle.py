@@ -14,8 +14,10 @@ from app.streaming import (
     MAX_AHEAD,
     MAX_TRANSCODES,
     VIEWER_IDLE_TIMEOUT,
+    LiveTranscode,
     RecordingTranscode,
     Runner,
+    Source,
     StreamManager,
 )
 
@@ -165,6 +167,21 @@ async def test_ffmpeg_restarts_are_limited_and_end_with_the_stream(streams, monk
     assert await runner.restart()
     await runner.stop()
     assert not await runner.restart()
+
+
+@pytest.mark.anyio
+async def test_live_transcode_keeps_going_when_ffmpeg_exits(monkeypatch, tmp_path):
+    """Uses real processes: each launch must be able to write its own output."""
+    monkeypatch.setattr(streaming, "TRANSCODE_DIR", tmp_path)
+    monkeypatch.setattr(streaming, "FFMPEG_RESTART_DELAYS", (0, 0))
+    monkeypatch.setattr(streaming, "FFMPEG_INPUT", [sys.executable, "-c", "print('ran')"])
+    stream = TabloStream(channel_identifier="c1", playlist_url="http://192.0.2.10/pl.m3u8")
+    transcode = LiveTranscode(Source(stream, DEVICE), "standard")
+    failed = asyncio.Event()
+    transcode.start(on_failure=failed.set)
+    await asyncio.wait_for(failed.wait(), 10)
+    assert transcode.log_file.read_text().count("ran") == 3
+    await transcode.stop()
 
 
 async def _recording(streams, duration=6000) -> RecordingTranscode:

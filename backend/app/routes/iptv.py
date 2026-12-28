@@ -1,7 +1,6 @@
 """IPTV-compatible M3U playlist and XMLTV EPG for Plex / Jellyfin."""
 
 import asyncio
-import subprocess
 import time
 from datetime import datetime, timedelta
 from urllib.parse import quote, urlparse
@@ -389,9 +388,7 @@ async def live_stream(identifier: str, request: Request):
             "-c", "copy",
             "-f", "mpegts",
             "pipe:1",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        ]
     )
     try:
         runner.launch()

@@ -55,6 +55,7 @@ QUALITIES: dict[str, tuple[int | None, int, int]] = {
     "high": (None, 21, 8000),
 }
 
+FFMPEG_LOG = "ffmpeg.log"
 FFMPEG_INPUT = ["ffmpeg", "-y", "-protocol_whitelist", "file,http,https,tcp,tls,crypto"]
 
 SendToDevice = Callable[[TabloDevice, str, str], Awaitable[httpx.Response]]
@@ -84,11 +85,14 @@ def encode_args(quality: str) -> list[str]:
 
 
 class Runner:
-    """An FFmpeg process that can be restarted, a limited number of times."""
+    """An FFmpeg process that can be restarted, a limited number of times.
 
-    def __init__(self, cmd: list[str], **popen_args) -> None:
+    Its output goes to files in ``directory``, or to a pipe if there is none.
+    """
+
+    def __init__(self, cmd: list[str], directory: Path | None = None) -> None:
         self.cmd = cmd
-        self.popen_args = popen_args
+        self.directory = directory
         self.proc: subprocess.Popen | None = None
         self.stopped = False
         self._launched_at = 0.0
@@ -99,7 +103,16 @@ class Runner:
         return self.proc is not None and self.proc.poll() is None
 
     def launch(self) -> None:
-        self.proc = subprocess.Popen(self.cmd, **self.popen_args)
+        if self.directory:
+            # Opened for every launch, as a restart needs a handle of its own
+            with open(self.directory / FFMPEG_LOG, "a") as log_file:
+                self.proc = subprocess.Popen(
+                    self.cmd, cwd=self.directory, stdout=log_file, stderr=subprocess.STDOUT
+                )
+        else:
+            self.proc = subprocess.Popen(
+                self.cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            )
         self._launched_at = time.monotonic()
 
     async def restart(self) -> bool:
@@ -166,13 +179,12 @@ class Transcode:
         self.quality = quality
         self.dir = TRANSCODE_DIR / uuid.uuid4().hex
         self.dir.mkdir(parents=True)
-        self.log_file = self.dir / "ffmpeg.log"
+        self.log_file = self.dir / FFMPEG_LOG
         self.runner: Runner | None = None
 
-    def _launch(self, args: list[str]) -> None:
-        with open(self.log_file, "a") as f:
-            self.runner = Runner(args, cwd=self.dir, stdout=f, stderr=subprocess.STDOUT)
-            self.runner.launch()
+    def _launch(self, cmd: list[str]) -> None:
+        self.runner = Runner(cmd, self.dir)
+        self.runner.launch()
 
     async def playlist(self) -> str | None:
         raise NotImplementedError
@@ -194,27 +206,25 @@ class LiveTranscode(Transcode):
         self.supervisor: asyncio.Task | None = None
 
     def start(self, on_failure: Callable[[], None]) -> None:
-        with open(self.log_file, "a") as f:
-            self.runner = Runner(
-                [
-                    *FFMPEG_INPUT, "-i", self.source.stream.playlist_url,
-                    *encode_args(self.quality),
-                    "-f", "hls",
-                    "-hls_time", str(SEGMENT_SECONDS),
-                    "-hls_list_size", "6",
-                    "-hls_segment_filename", "%03d.ts",
-                    # Keep one continuous playlist if FFmpeg has to be restarted
-                    "-hls_flags", "delete_segments+independent_segments+append_list+omit_endlist",
-                    "playlist.m3u8",
-                ],
-                cwd=self.dir, stdout=f, stderr=subprocess.STDOUT,
-            )
-            self.runner.launch()
+        self._launch([
+            *FFMPEG_INPUT, "-i", self.source.stream.playlist_url,
+            *encode_args(self.quality),
+            "-f", "hls",
+            "-hls_time", str(SEGMENT_SECONDS),
+            "-hls_list_size", "6",
+            "-hls_segment_filename", "%03d.ts",
+            # Keep one continuous playlist if FFmpeg has to be restarted
+            "-hls_flags", "delete_segments+independent_segments+append_list+omit_endlist",
+            "playlist.m3u8",
+        ])
         self.supervisor = asyncio.create_task(self._supervise(on_failure))
 
     async def _supervise(self, on_failure: Callable[[], None]) -> None:
-        while self.runner.alive or await self.runner.restart():
-            await asyncio.sleep(1)
+        try:
+            while self.runner.alive or await self.runner.restart():
+                await asyncio.sleep(1)
+        except OSError as e:
+            log.error("Could not restart FFmpeg (%s)", type(e).__name__)
         if not self.runner.stopped:
             on_failure()
 
