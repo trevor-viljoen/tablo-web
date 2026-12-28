@@ -11,7 +11,6 @@ interface Props {
 export function VideoPlayer({ channel, onClose }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const { load, destroy, error: playerError } = usePlayer(videoRef);
-  const [sessionId, setSessionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(true);
@@ -23,6 +22,7 @@ export function VideoPlayer({ channel, onClose }: Props) {
   // Start stream on mount
   useEffect(() => {
     let cancelled = false;
+    let sessionId: string | null = null;
 
     // OTA broadcasts are encoded as MPEG-2 video. No browser's MSE implementation
     // supports MPEG-2 video decoding — hls.js can demux the container but the
@@ -31,12 +31,11 @@ export function VideoPlayer({ channel, onClose }: Props) {
     api.startStream(channel.identifier, transcode)
       .then(({ session_id, stream_url }) => {
         if (cancelled) {
-          // The player closed while the stream was starting, so nothing else
-          // knows about this session. Stop it here or it keeps a tuner busy.
+          // The server may have created a session while the request was pending.
           api.stopStream(session_id).catch(() => {});
           return;
         }
-        setSessionId(session_id);
+        sessionId = session_id;
         load(stream_url);
         setLoading(false);
       })
@@ -47,27 +46,20 @@ export function VideoPlayer({ channel, onClose }: Props) {
         }
       });
 
-    return () => {
-      cancelled = true;
-      destroy();
-    };
-  }, [channel.identifier, channel.kind, load, destroy]);
-
-  // Stop the stream when the player closes, or when the page itself goes away:
-  // closing a tab doesn't unmount React, so it needs its own handler.
-  useEffect(() => {
-    if (!sessionId) return;
-    const stop = () => { api.stopStream(sessionId).catch(() => {}); };
+    // Closing a tab doesn't unmount React, so it needs its own handler. A
+    // persisted page may be shown again, and would still need its stream.
     const onPageHide = (e: PageTransitionEvent) => {
-      // A persisted page may be shown again, and would still need its stream
-      if (!e.persisted) stop();
+      if (sessionId && !e.persisted) api.stopStream(sessionId).catch(() => {});
     };
     window.addEventListener("pagehide", onPageHide);
+
     return () => {
+      cancelled = true;
       window.removeEventListener("pagehide", onPageHide);
-      stop();
+      destroy();
+      if (sessionId) api.stopStream(sessionId).catch(() => {});
     };
-  }, [sessionId]);
+  }, [channel.identifier, channel.kind, load, destroy]);
 
   const toggleMute = useCallback(() => {
     const video = videoRef.current;
