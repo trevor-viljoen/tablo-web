@@ -5,10 +5,13 @@ import { VideoPlayer } from "./VideoPlayer";
 import { LibraryView } from "./LibraryView";
 import { GuideGridView } from "./GuideGridView";
 import { ProfileMenu } from "./ProfileMenu";
+import { StatusMessage } from "./StatusMessage";
 
 function useGuideStream(enabled: boolean) {
   const [channels, setChannels] = useState<GuideChannel[]>([]);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
   const channelsRef = useRef<GuideChannel[]>([]);
 
@@ -23,6 +26,7 @@ function useGuideStream(enabled: boolean) {
     const map = new Map<string, GuideChannel>(channelsRef.current.map(c => [c.identifier, c]));
     if (map.size === 0) setLoading(true);
 
+    let ok = false;
     try {
       for await (const ch of api.guideStream(controller.signal)) {
         if (controller.signal.aborted) break;
@@ -36,10 +40,14 @@ function useGuideStream(enabled: boolean) {
         setChannels([...map.values()]);
         setLoading(false);
       }
+      ok = true;
     } catch (e) {
       if (!controller.signal.aborted) console.error("Guide stream error:", e);
     } finally {
-      if (!controller.signal.aborted) setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+        setFailed(!ok);
+      }
     }
   }, []);
 
@@ -54,9 +62,9 @@ function useGuideStream(enabled: boolean) {
       abortRef.current?.abort();
       clearInterval(interval);
     };
-  }, [enabled, startStream]);
+  }, [enabled, attempt, startStream]);
 
-  return { channels, loading };
+  return { channels, loading, failed, retry: () => setAttempt(n => n + 1) };
 }
 
 interface Props {
@@ -110,7 +118,7 @@ export function ChannelGrid({ onLogout }: Props) {
     api.status().then(setAccount).catch(() => {});
   }, []);
 
-  const { channels, loading: isLoading } = useGuideStream(activeTab === "live");
+  const { channels, loading: isLoading, failed, retry } = useGuideStream(activeTab === "live");
 
   const filtered = channels.filter(ch => {
     if (!matchesContentFilter(ch, contentFilter)) return false;
@@ -161,38 +169,38 @@ export function ChannelGrid({ onLogout }: Props) {
       <div className="min-h-screen flex flex-col bg-surface">
         {/* Header */}
         <header className="sticky top-0 z-10 glass border-b border-surface-border">
-          <div className="max-w-7xl mx-auto px-6 py-4 flex items-center gap-4">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 sm:py-4 flex flex-wrap items-center gap-x-2 gap-y-2 sm:gap-4">
             {/* Logo */}
-            <div className="flex items-center gap-2.5 mr-6">
+            <div className="flex items-center gap-2 sm:mr-4">
               <div className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 shadow-lg shadow-accent/20"
                    style={{ background: "linear-gradient(135deg, #5b8af5, #7c5bf5)" }}>
                 <svg className="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M6 20.25h12m-7.5-3v3m3-3v3m-10.125-3h17.25c.621 0 1.125-.504 1.125-1.125V4.875C21 4.254 20.496 3.75 19.875 3.75H4.125C3.504 3.75 3 4.254 3 4.875v11.25c0 .621.504 1.125 1.125 1.125z" />
                 </svg>
               </div>
-              <span className="font-black text-lg tracking-tight uppercase italic italic-accent">Tablo</span>
+              <span className="hidden sm:inline font-black text-lg tracking-tight uppercase italic italic-accent">Tablo</span>
             </div>
 
             {/* Navigation Tabs */}
             <nav className="flex items-center gap-1 mr-auto">
               <button 
                 onClick={() => setTab("live")}
-                className={`px-4 py-1.5 rounded-full text-sm font-bold tracking-wide transition
-                           ${activeTab === "live" ? "bg-accent/15 text-accent" : "text-white/40 hover:text-white/60"}`}
+                className={`px-2 sm:px-4 min-h-11 rounded-full text-sm font-bold tracking-wide transition
+                           ${activeTab === "live" ? "bg-accent/15 text-accent" : "text-white/70 hover:text-white"}`}
               >
                 Live TV
               </button>
               <button 
                 onClick={() => setTab("grid")}
-                className={`px-4 py-1.5 rounded-full text-sm font-bold tracking-wide transition
-                           ${activeTab === "grid" ? "bg-accent/15 text-accent" : "text-white/40 hover:text-white/60"}`}
+                className={`px-2 sm:px-4 min-h-11 rounded-full text-sm font-bold tracking-wide transition
+                           ${activeTab === "grid" ? "bg-accent/15 text-accent" : "text-white/70 hover:text-white"}`}
               >
                 Guide
               </button>
               <button 
                 onClick={() => setTab("library")}
-                className={`px-4 py-1.5 rounded-full text-sm font-bold tracking-wide transition
-                           ${activeTab === "library" ? "bg-accent/15 text-accent" : "text-white/40 hover:text-white/60"}`}
+                className={`px-2 sm:px-4 min-h-11 rounded-full text-sm font-bold tracking-wide transition
+                           ${activeTab === "library" ? "bg-accent/15 text-accent" : "text-white/70 hover:text-white"}`}
               >
                 Library
               </button>
@@ -200,24 +208,25 @@ export function ChannelGrid({ onLogout }: Props) {
 
             {/* Search */}
             {activeTab === "live" && (
-              <div className="relative flex-1 max-w-sm">
+              <div className="relative order-last w-full sm:order-none sm:w-auto sm:flex-1 sm:max-w-sm">
                 <svg className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-white/20"
                      fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                 </svg>
                 <input
-                  type="text"
+                  type="search"
+                  aria-label="Search programs and channels"
                   value={filter}
                   onChange={e => setFilter(e.target.value)}
                   placeholder="Search programs, channels..."
-                  className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white/5 border border-white/5
+                  className="w-full pl-10 pr-4 h-11 rounded-xl bg-white/5 border border-white/5
                              text-sm placeholder-white/20 focus:outline-none focus:ring-1 focus:ring-accent/40
                              focus:bg-white/10 transition shadow-inner"
                 />
               </div>
             )}
 
-            <div className="flex items-center gap-4 ml-4">
+            <div className="flex items-center sm:ml-4">
               <ProfileMenu
                 email={account?.email ?? null}
                 devices={account?.devices ?? []}
@@ -229,7 +238,7 @@ export function ChannelGrid({ onLogout }: Props) {
         </header>
 
         {/* Main content */}
-        <main className="flex-1 max-w-7xl mx-auto w-full px-6 py-10">
+        <main className="flex-1 max-w-7xl mx-auto w-full px-4 sm:px-6 py-6 sm:py-10">
           {activeTab === "live" && (
             <>
               <div className="mb-8 flex items-baseline justify-between">
@@ -251,7 +260,7 @@ export function ChannelGrid({ onLogout }: Props) {
                   <button
                     key={f.id}
                     onClick={() => setContentFilter(f.id)}
-                    className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold tracking-wide transition
+                    className={`shrink-0 flex items-center gap-1.5 px-4 min-h-11 rounded-full text-xs font-bold tracking-wide transition
                       ${contentFilter === f.id
                         ? "bg-accent text-white shadow-lg shadow-accent/30"
                         : "bg-white/5 text-white/50 hover:bg-white/10 hover:text-white/80 border border-white/5"
@@ -269,15 +278,20 @@ export function ChannelGrid({ onLogout }: Props) {
                   <p className="text-white font-black tracking-tighter text-xl uppercase mb-1">Building Your Guide</p>
                 </div>
               ) : (
-                <div className="grid gap-4" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))" }}>
+                <div className="grid gap-4" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(320px, 100%), 1fr))" }}>
                   {filtered.map(ch => (
                     <ChannelCard key={ch.identifier} channel={ch} now={now} onClick={() => setPlaying(ch)} />
                   ))}
+                  {channels.length === 0 && (failed
+                    ? <StatusMessage
+                        title="The guide couldn't be loaded"
+                        detail="Check that your Tablo is on and connected to the network."
+                        onRetry={retry}
+                      />
+                    : <StatusMessage title="No channels yet" detail="Scan for channels in the Tablo app, then try again." onRetry={retry} />
+                  )}
                   {filtered.length === 0 && channels.length > 0 && (
-                    <div className="col-span-full flex flex-col items-center justify-center py-24 text-white/20">
-                      <p className="text-4xl mb-3">📭</p>
-                      <p className="text-sm font-bold uppercase tracking-widest">Nothing on right now</p>
-                    </div>
+                    <StatusMessage title="Nothing matches right now" detail="Try another filter or search." />
                   )}
                 </div>
               )}

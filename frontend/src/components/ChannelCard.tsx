@@ -45,7 +45,7 @@ export function ChannelCard({ channel, now, onClick }: Props) {
           <p className="text-sm font-bold text-white/90 truncate mb-0.5">
             {program?.title || "No Information"}
           </p>
-          <p className="text-xs text-white/40 line-clamp-2 leading-relaxed h-8">
+          <p className="text-xs text-white/40 line-clamp-2 leading-5 h-10">
             {program?.description || `Watching ${channel.display_name}`}
           </p>
           

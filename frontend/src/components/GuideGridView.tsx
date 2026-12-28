@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from "react";
 import { api, type GridChannel, type Program } from "../api/tablo";
+import { StatusMessage } from "./StatusMessage";
 
 interface Props {
   onPlay: (channel: GridChannel) => void;
@@ -39,6 +40,8 @@ function channelMatchesFilter(ch: GridChannel, f: ContentFilter): boolean {
 function useGridStream() {
   const [grid, setGrid] = useState<GridChannel[]>([]);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -49,6 +52,7 @@ function useGridStream() {
 
     async function run() {
       setLoading(true);
+      setFailed(false);
       try {
         for await (const ch of api.guideGridStream(controller.signal)) {
           if (controller.signal.aborted) break;
@@ -57,7 +61,10 @@ function useGridStream() {
           setLoading(false);
         }
       } catch (e) {
-        if (!controller.signal.aborted) console.error("Grid stream error:", e);
+        if (!controller.signal.aborted) {
+          console.error("Grid stream error:", e);
+          setFailed(true);
+        }
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -65,13 +72,13 @@ function useGridStream() {
 
     run();
     return () => controller.abort();
-  }, []);
+  }, [attempt]);
 
-  return { grid, loading };
+  return { grid, loading, failed, retry: () => setAttempt(n => n + 1) };
 }
 
 export function GuideGridView({ onPlay }: Props) {
-  const { grid, loading: isLoading } = useGridStream();
+  const { grid, loading: isLoading, failed, retry } = useGridStream();
   const [now, setNow] = useState(() => Date.now());
   const [contentFilter, setContentFilter] = useState<ContentFilter>("all");
 
@@ -89,6 +96,7 @@ export function GuideGridView({ onPlay }: Props) {
 
   const HOUR_WIDTH = 400; // px per hour
   const TOTAL_HOURS = 6;
+  const TIMELINE_WIDTH = HOUR_WIDTH * TOTAL_HOURS;
 
   const hours = Array.from({ length: TOTAL_HOURS }, (_, i) => {
     const d = new Date(startTime + i * 3600 * 1000);
@@ -110,6 +118,16 @@ export function GuideGridView({ onPlay }: Props) {
     );
   }
 
+  if (grid.length === 0) {
+    return failed
+      ? <StatusMessage
+          title="The guide couldn't be loaded"
+          detail="Check that your Tablo is on and connected to the network."
+          onRetry={retry}
+        />
+      : <StatusMessage title="No channels yet" detail="Scan for channels in the Tablo app, then try again." onRetry={retry} />;
+  }
+
   return (
     <div className="flex flex-col gap-4">
     {/* Content type filter chips */}
@@ -118,7 +136,7 @@ export function GuideGridView({ onPlay }: Props) {
         <button
           key={f.id}
           onClick={() => setContentFilter(f.id)}
-          className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold tracking-wide transition
+          className={`shrink-0 flex items-center gap-1.5 px-4 min-h-11 rounded-full text-xs font-bold tracking-wide transition
             ${contentFilter === f.id
               ? "bg-accent text-white shadow-lg shadow-accent/30"
               : "bg-white/5 text-white/50 hover:bg-white/10 hover:text-white/80 border border-white/5"
@@ -130,58 +148,62 @@ export function GuideGridView({ onPlay }: Props) {
       ))}
     </div>
 
-    <div className="flex flex-col border border-white/5 rounded-3xl overflow-hidden bg-surface-raised shadow-2xl">
-      {/* Time Header */}
-      <div className="flex bg-black/40 border-b border-white/5 sticky top-0 z-20">
-        <div className="w-32 shrink-0 border-r border-white/5 bg-black/20 flex items-center justify-center">
-          <span className="text-[10px] font-black text-white/20 uppercase tracking-widest">Channel</span>
+    {filteredGrid.length === 0 ? (
+      <StatusMessage title="Nothing matches this filter" detail="Try another filter." />
+    ) : (
+    /* One scroller for both directions keeps times, channels and shows aligned */
+    <div
+      role="region"
+      aria-label="TV guide"
+      tabIndex={0}
+      className="max-h-[70vh] overflow-auto border border-white/5 rounded-3xl bg-surface-raised shadow-2xl"
+    >
+      <div className="relative w-max">
+        {/* Time Header */}
+        <div className="flex sticky top-0 z-30 bg-surface-overlay border-b border-white/5">
+          <div className="w-20 sm:w-32 shrink-0 sticky left-0 z-10 bg-surface-overlay border-r border-white/5 flex items-center justify-center">
+            <span className="text-xs font-semibold text-white/70">Channel</span>
+          </div>
+          <div className="flex relative" style={{ width: TIMELINE_WIDTH }}>
+            {hours.map((h, i) => (
+              <div key={i} className="shrink-0 font-mono text-xs font-bold text-white/70 flex items-center px-4 border-r border-white/5 h-10"
+                   style={{ width: HOUR_WIDTH }}>
+                {/* Stays beside the channel column while its hour is in view */}
+                <span className="sticky left-24 sm:left-36">{h}</span>
+              </div>
+            ))}
+            {nowVisible && (
+              <div className="absolute bottom-0 w-2.5 h-2.5 -ml-1 rounded-full bg-red-500 pointer-events-none" style={{ left: nowLeft }} />
+            )}
+          </div>
         </div>
-        <div className="flex flex-1 overflow-x-auto no-scrollbar relative">
-          {hours.map((h, i) => (
-            <div key={i} className="shrink-0 font-mono text-[11px] font-bold text-white/30 flex items-center px-6 border-r border-white/5 h-10"
-                 style={{ width: HOUR_WIDTH }}>
-              {h}
-            </div>
-          ))}
-          {/* Now marker in header */}
-          {nowVisible && (
-            <div
-              className="absolute top-0 bottom-0 w-0.5 bg-red-500 pointer-events-none z-30"
-              style={{ left: nowLeft }}
-            >
-              <div className="w-2.5 h-2.5 rounded-full bg-red-500 -ml-1 mt-1" />
-            </div>
-          )}
-        </div>
-      </div>
 
-      {/* Grid Rows */}
-      <div className="flex flex-col max-h-[70vh] overflow-y-auto overflow-x-hidden">
+        {/* Grid Rows */}
         {filteredGrid.map((ch) => (
-          <div key={ch.identifier} className="flex border-b border-white/5 hover:bg-white/[0.02] transition">
+          <div key={ch.identifier} className="flex border-b border-white/5">
             {/* Channel Info */}
-            <div className="w-32 shrink-0 p-4 border-r border-white/5 flex flex-col items-center justify-center gap-1.5 bg-black/10">
+            <div className="w-20 sm:w-32 shrink-0 sticky left-0 z-20 p-2 sm:p-4 border-r border-white/5 flex flex-col items-center justify-center gap-1 bg-surface-raised">
               <div className="w-12 h-10 flex items-center justify-center bg-black/30 rounded border border-white/5 p-1">
                 {ch.logo_url ? (
                   <img src={ch.logo_url} alt={ch.call_sign} className="max-w-full max-h-full object-contain" />
                 ) : (
-                  <span className="text-[10px] font-bold text-white/40">{ch.call_sign}</span>
+                  <span className="text-xs font-bold text-white/70 truncate">{ch.call_sign}</span>
                 )}
               </div>
-              <span className="text-[11px] font-bold text-white/60 tabular-nums">
+              <span className="text-xs font-bold text-white/70 tabular-nums">
                 {ch.major > 0 ? `${ch.major}.${ch.minor}` : "FAST"}
               </span>
             </div>
 
             {/* Programs Timeline */}
-            <div className="flex flex-1 overflow-x-auto no-scrollbar py-2 relative h-24">
+            <div className="relative h-24" style={{ width: TIMELINE_WIDTH }}>
               {ch.airings.map((air, i) => {
                 const airStart = new Date(air.start).getTime();
                 const offsetSecs = (airStart - startTime) / 1000;
                 let left = (offsetSecs / 3600) * HOUR_WIDTH;
                 let width = (air.duration / 3600) * HOUR_WIDTH;
 
-                if (left + width < 0) return null;
+                if (left + width < 0 || left >= TIMELINE_WIDTH) return null;
 
                 // Clip programs that started before the grid start so the
                 // title text stays visible at the left edge of the visible area.
@@ -189,6 +211,7 @@ export function GuideGridView({ onPlay }: Props) {
                   width += left;
                   left = 0;
                 }
+                width = Math.min(width, TIMELINE_WIDTH - left);
                 if (width < 20) return null;
 
                 // Progress through this airing (0–100)
@@ -204,10 +227,10 @@ export function GuideGridView({ onPlay }: Props) {
                     className="absolute top-2 bottom-2 bg-white/5 hover:bg-white/10 border-l border-white/10 p-3 flex flex-col text-left group transition-colors rounded-sm overflow-hidden"
                     style={{ left, width: width - 4 }}
                   >
-                    <p className="text-[11px] font-bold text-white/80 truncate group-hover:text-accent transition-colors">
+                    <p className="text-xs font-bold text-white/90 truncate group-hover:text-accent transition-colors">
                       {air.title}
                     </p>
-                    <p className="text-[10px] text-white/20 line-clamp-1 mt-0.5">
+                    <p className="text-xs text-white/70 line-clamp-1 mt-0.5">
                       {air.description || "Live TV Event"}
                     </p>
                     {/* Per-airing progress bar */}
@@ -223,7 +246,7 @@ export function GuideGridView({ onPlay }: Props) {
               {/* Vertical "now" line across the row */}
               {nowVisible && (
                 <div
-                  className="absolute top-0 bottom-0 w-0.5 bg-red-500 pointer-events-none z-30"
+                  className="absolute top-0 bottom-0 w-0.5 bg-red-500 pointer-events-none z-10"
                   style={{ left: nowLeft }}
                 />
               )}
@@ -232,6 +255,7 @@ export function GuideGridView({ onPlay }: Props) {
         ))}
       </div>
     </div>
+    )}
     </div>
   );
 }

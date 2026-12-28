@@ -19,6 +19,7 @@ export function VideoPlayer({ channel, recording, onClose }: Props) {
   const [apiError, setApiError] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(true);
   const [muted, setMuted] = useState(!recording);
+  const [volume, setVolume] = useState(1);
   const hideTimer = useRef<ReturnType<typeof setTimeout>>(null);
 
   const combinedError = apiError || playerError;
@@ -83,8 +84,20 @@ export function VideoPlayer({ channel, recording, onClose }: Props) {
     const video = videoRef.current;
     if (!video) return;
     video.muted = !video.muted;
+    // Unmuting at zero volume would still be silent
+    if (!video.muted && video.volume === 0) video.volume = 1;
     setMuted(video.muted);
+    setVolume(video.volume);
   }, []);
+
+  const changeVolume = (value: number) => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.volume = value;
+    video.muted = value === 0;
+    setVolume(value);
+    setMuted(video.muted);
+  };
 
   // iOS Safari uses webkitEnterFullscreen on the video element itself;
   // standard requestFullscreen() is not supported on iOS.
@@ -151,7 +164,7 @@ export function VideoPlayer({ channel, recording, onClose }: Props) {
           {combinedError && (
             <>
               <p className="text-red-400 text-sm max-w-xs text-center">{combinedError}</p>
-              <button onClick={onClose} className="px-4 py-2 rounded-lg glass text-sm hover:bg-white/10 transition">
+              <button onClick={onClose} className="px-4 min-h-11 rounded-lg glass text-sm hover:bg-white/10 transition">
                 Close
               </button>
             </>
@@ -173,7 +186,7 @@ export function VideoPlayer({ channel, recording, onClose }: Props) {
           </div>
           <button
             onClick={onClose}
-            className="w-10 h-10 rounded-full glass flex items-center justify-center hover:bg-white/10 transition"
+            className="w-11 h-11 shrink-0 rounded-full glass flex items-center justify-center hover:bg-white/10 transition"
             title="Close (Esc)"
           >
             <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -193,7 +206,7 @@ export function VideoPlayer({ channel, recording, onClose }: Props) {
             {/* Mute/unmute */}
             <button
               onClick={(e) => { e.stopPropagation(); toggleMute(); }}
-              className="w-9 h-9 rounded-lg glass flex items-center justify-center hover:bg-white/10 transition"
+              className="w-11 h-11 rounded-lg glass flex items-center justify-center hover:bg-white/10 transition"
               title={muted ? "Unmute (M)" : "Mute (M)"}
             >
               {muted ? (
@@ -212,10 +225,22 @@ export function VideoPlayer({ channel, recording, onClose }: Props) {
               )}
             </button>
 
+            {/* Volume — phones use their own buttons, and iOS ignores this setting */}
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={muted ? 0 : volume}
+              onChange={e => changeVolume(Number(e.target.value))}
+              aria-label="Volume"
+              className="hidden sm:block w-24 h-11 accent-accent cursor-pointer"
+            />
+
             {/* Fullscreen */}
             <button
               onClick={(e) => { e.stopPropagation(); enterFullscreen(); }}
-              className="w-9 h-9 rounded-lg glass flex items-center justify-center hover:bg-white/10 transition"
+              className="w-11 h-11 rounded-lg glass flex items-center justify-center hover:bg-white/10 transition"
               title="Fullscreen (F)"
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>

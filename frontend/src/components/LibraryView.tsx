@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, type Recording } from "../api/tablo";
+import { StatusMessage } from "./StatusMessage";
 import { VideoPlayer } from "./VideoPlayer";
 
 export function LibraryView() {
@@ -22,23 +23,20 @@ export function LibraryView() {
 
   if (isError) {
     return (
-      <div className="flex flex-col items-center justify-center py-48 gap-6 text-center">
-        <p className="text-red-400 font-bold">Failed to load recordings</p>
-        <button onClick={() => refetch()} className="px-6 py-2 rounded-xl glass text-sm hover:bg-white/5 transition">
-          Retry
-        </button>
-      </div>
+      <StatusMessage
+        title="Your recordings couldn't be loaded"
+        detail="Check that your Tablo is on and connected to the network."
+        onRetry={() => void refetch()}
+      />
     );
   }
 
   return (
     <>
     {playing && <VideoPlayer key={playing.path} recording={playing} onClose={() => setPlaying(null)} />}
-    <div className="grid gap-6" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))" }}>
+    <div className="grid gap-6" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(280px, 100%), 1fr))" }}>
       {recordings.length === 0 ? (
-        <div className="col-span-full py-48 text-center bg-white/5 rounded-3xl border border-white/5">
-          <p className="text-white/20 font-black tracking-widest uppercase">No Recordings Found</p>
-        </div>
+        <StatusMessage title="No recordings yet" detail="Shows you record on your Tablo appear here." />
       ) : (
         recordings.map((rec) => (
           <div key={rec.identifier} className="group flex flex-col bg-surface-raised border border-surface-border rounded-2xl overflow-hidden hover:border-accent/40 transition shadow-lg">
