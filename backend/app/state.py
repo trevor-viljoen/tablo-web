@@ -16,7 +16,7 @@ from tablo_api import TabloAuth, TabloClient
 from tablo_api.auth import TabloAuthError
 from tablo_api.models import TabloChannel, TabloDevice
 
-from .streaming import StreamManager, Viewer, describe_error
+from .streaming import StreamManager, TabloUnavailable, Viewer, describe_error
 
 CONFIG_PATH = Path("/data/config.json")
 
@@ -229,15 +229,16 @@ class AppState:
         if self._channels is None or refresh:
             client = TabloClient(self.active_device)
 
-            # Ultra-safe wrapper
             def fetch_channels():
-                try:
-                    return client.channels(include_ott=include_ott)
-                except Exception as e:
-                    print(f"Error calling client.channels: {e}")
-                    raise
+                return client.channels(include_ott=include_ott)
 
-            self._channels = await _run_sync(fetch_channels)
+            try:
+                self._channels = await _run_sync(fetch_channels)
+            except (requests.RequestException, *BAD_DATA) as e:
+                message = f"Could not load channels ({describe_error(e)})"
+                log.error(message)
+                # "from None" keeps the original, with its private URL, out of tracebacks
+                raise TabloUnavailable(message) from None
 
         return self._channels
 
