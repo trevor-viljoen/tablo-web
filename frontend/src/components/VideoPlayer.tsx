@@ -30,7 +30,12 @@ export function VideoPlayer({ channel, onClose }: Props) {
     const transcode = channel.kind === "ota" ? true : undefined;
     api.startStream(channel.identifier, transcode)
       .then(({ session_id, stream_url }) => {
-        if (cancelled) return;
+        if (cancelled) {
+          // The player closed while the stream was starting, so nothing else
+          // knows about this session. Stop it here or it keeps a tuner busy.
+          api.stopStream(session_id).catch(() => {});
+          return;
+        }
         setSessionId(session_id);
         load(stream_url);
         setLoading(false);
@@ -46,12 +51,21 @@ export function VideoPlayer({ channel, onClose }: Props) {
       cancelled = true;
       destroy();
     };
-  }, [channel.identifier, load, destroy]);
+  }, [channel.identifier, channel.kind, load, destroy]);
 
-  // Stop stream on unmount
+  // Stop the stream when the player closes, or when the page itself goes away:
+  // closing a tab doesn't unmount React, so it needs its own handler.
   useEffect(() => {
+    if (!sessionId) return;
+    const stop = () => { api.stopStream(sessionId).catch(() => {}); };
+    const onPageHide = (e: PageTransitionEvent) => {
+      // A persisted page may be shown again, and would still need its stream
+      if (!e.persisted) stop();
+    };
+    window.addEventListener("pagehide", onPageHide);
     return () => {
-      if (sessionId) api.stopStream(sessionId).catch(() => {});
+      window.removeEventListener("pagehide", onPageHide);
+      stop();
     };
   }, [sessionId]);
 

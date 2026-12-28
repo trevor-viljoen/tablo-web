@@ -1,7 +1,13 @@
 """Minimal working version."""
 
 import asyncio
+import contextlib
+import logging
+import os
+import shutil
+import signal
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
@@ -9,38 +15,35 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
-from ..state import state
+from ..state import StreamSession, describe_error, state
 
 router = APIRouter(tags=["stream"])
+
+log = logging.getLogger(__name__)
 
 TRANSCODE_DIR = Path("/tmp/tablo_transcode")
 TRANSCODE_DIR.mkdir(exist_ok=True)
 
-transcode_procs: dict[str, subprocess.Popen] = {}
-
 MAX_TRANSCODE_SESSIONS = 4
 
 # Kill any FFmpeg processes left over from a previous run and wipe stale dirs.
-# After a container restart transcode_procs is empty but old FFmpeg processes
+# After a container restart no sessions exist but old FFmpeg processes
 # may still be alive (or their directories still on disk), which exhaust CPU
 # and cause new sessions to time out waiting for their first playlist segment.
 def _startup_cleanup():
     try:
-        import signal
-        result = subprocess.run(["pgrep", "-f", "tablo_transcode"], capture_output=True, text=True)
+        result = subprocess.run(
+            ["pgrep", "-f", "tablo_transcode"], capture_output=True, text=True, check=False
+        )
+    except OSError:
+        log.warning("Could not look for leftover FFmpeg processes")
+    else:
         for pid in result.stdout.split():
-            try:
-                import os; os.kill(int(pid), signal.SIGKILL)
-            except Exception:
-                pass
-    except Exception:
-        pass
-    import shutil
+            # It may have exited by itself in the meantime
+            with contextlib.suppress(OSError):
+                os.kill(int(pid), signal.SIGKILL)
     for d in TRANSCODE_DIR.iterdir():
-        try:
-            shutil.rmtree(d)
-        except Exception:
-            pass
+        shutil.rmtree(d, ignore_errors=True)
 
 _startup_cleanup()
 
@@ -55,14 +58,18 @@ async def transcoded_stream(session_id: str, path: str, request: Request):
     if not all(c in "0123456789abcdefABCDEF" for c in session_id):
         raise HTTPException(400, "Invalid session ID")
 
+    sess = state.get_session(session_id)
+    if sess:
+        sess.touch()
+
     session_dir = TRANSCODE_DIR / session_id
     # Security: Normalize path and prevent traversing out of session_dir
     try:
         file_path = (session_dir / path).resolve()
-        if not str(file_path).startswith(str(session_dir.resolve())):
+        if not file_path.is_relative_to(session_dir.resolve()):
             raise ValueError("Traversal attempt")
-    except Exception:
-        raise HTTPException(400, "Invalid path")
+    except (OSError, ValueError) as e:
+        raise HTTPException(400, "Invalid path") from e
 
     # Wait up to 10 seconds (async) for the manifest to appear if it's the playlist
     if path == "playlist.m3u8" and not file_path.exists():
@@ -73,7 +80,7 @@ async def transcoded_stream(session_id: str, path: str, request: Request):
 
     if not file_path.exists() or not file_path.is_file():
         # Check if FFmpeg is still alive to provide a better error
-        proc = transcode_procs.get(session_id)
+        proc = sess.proc if sess else None
         status = "unknown"
         if proc:
             status = "alive" if proc.poll() is None else f"exited with {proc.returncode}"
@@ -119,13 +126,17 @@ async def start_stream(
     try:
         session_id, sess = await state.start_stream(identifier)
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Stream error: {e}")
+        raise HTTPException(status_code=502, detail=f"Stream error: {e}") from e
 
     # NOTE: We use root-relative paths for the frontend so it works through the proxy
     if transcode:
-        await start_transcoder(session_id, sess.stream.playlist_url)
+        try:
+            await start_transcoder(session_id, sess)
+        except Exception as e:
+            state.stop_session(session_id)
+            raise HTTPException(status_code=500, detail=f"Could not start FFmpeg: {type(e).__name__}") from e
         stream_url = f"/api/transcoded/{session_id}/playlist.m3u8"
     else:
         stream_url = f"/api/hls/{session_id}/playlist.m3u8"
@@ -146,26 +157,9 @@ async def start_stream(
 async def stop_stream(session_id: str):
     if not state.is_authenticated:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    if proc := transcode_procs.pop(session_id, None):
-        proc.kill()
-        try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            proc.terminate()
-
-    session_dir = TRANSCODE_DIR / session_id
-    if session_dir.exists():
-        for f in session_dir.glob("*"):
-            try:
-                f.unlink()
-            except Exception:
-                pass
-        try:
-            session_dir.rmdir()
-        except Exception:
-            pass
-
-    state.stop_session(session_id)
+    if teardown := state.stop_session(session_id):
+        # Shielded so the tuner is still released if this request is dropped
+        await asyncio.shield(teardown)
     return {"ok": True}
 
 
@@ -178,6 +172,7 @@ async def hls_proxy(session_id: str, path: str, request: Request):
     sess = state.get_session(session_id)
     if sess is None:
         raise HTTPException(status_code=404, detail="Stream session not found")
+    sess.touch()
 
     if path == "playlist.m3u8":
         target_url = sess.stream.playlist_url
@@ -269,8 +264,8 @@ async def hls_proxy(session_id: str, path: str, request: Request):
         )
 
     except Exception as e:
-        print(f"Proxy error for {target_url}: {e}")
-        raise HTTPException(status_code=502, detail=f"Proxy error: {e}")
+        log.warning("Could not fetch video from the Tablo (%s)", describe_error(e))
+        raise HTTPException(status_code=502, detail=f"Proxy error: {describe_error(e)}") from e
 
 
 def _rewrite_manifest(manifest: str, session_id: str, playlist_url: str) -> str:
@@ -312,9 +307,10 @@ def _rewrite_manifest(manifest: str, session_id: str, playlist_url: str) -> str:
 async def transcode_status(session_id: str):
     if not state.is_authenticated:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    proc = transcode_procs.get(session_id)
+    sess = state.get_session(session_id)
+    proc = sess.proc if sess else None
     session_dir = TRANSCODE_DIR / session_id
-    
+
     log_content = ""
     log_file = session_dir / "ffmpeg.log"
     if log_file.exists():
@@ -322,8 +318,8 @@ async def transcode_status(session_id: str):
             # Get last 20 lines of log
             lines = log_file.read_text().splitlines()
             log_content = "\n".join(lines[-20:])
-        except Exception:
-            pass
+        except (OSError, ValueError) as e:
+            log_content = f"Log not readable: {type(e).__name__}"
 
     if not proc:
         return {"status": "inactive", "log": log_content}
@@ -340,24 +336,17 @@ async def transcode_status(session_id: str):
 # Start FFmpeg
 # ---------------------------------------------------------------------------
 
-async def start_transcoder(session_id: str, input_url: str):
-    # Evict oldest session if at the cap to prevent CPU exhaustion from zombies
-    if len(transcode_procs) >= MAX_TRANSCODE_SESSIONS:
-        oldest_id, oldest_proc = next(iter(transcode_procs.items()))
-        try:
-            oldest_proc.kill()
-            oldest_proc.wait(timeout=2)
-        except Exception:
-            pass
-        transcode_procs.pop(oldest_id, None)
-        import shutil
-        try:
-            shutil.rmtree(TRANSCODE_DIR / oldest_id)
-        except Exception:
-            pass
+async def start_transcoder(session_id: str, sess: StreamSession):
+    # At the limit, stop whichever stream has gone longest without a viewer
+    transcoding = {k: v for k, v in state.streams.items() if v.work_dir}
+    if len(transcoding) >= MAX_TRANSCODE_SESSIONS:
+        stalest = min(transcoding, key=lambda k: transcoding[k].last_used)
+        if teardown := state.stop_session(stalest):
+            await asyncio.shield(teardown)
 
     session_dir = TRANSCODE_DIR / session_id
     session_dir.mkdir(exist_ok=True, parents=True)
+    sess.work_dir = session_dir
 
     log_file = session_dir / "ffmpeg.log"
 
@@ -365,7 +354,7 @@ async def start_transcoder(session_id: str, input_url: str):
         "ffmpeg",
         "-y",
         "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
-        "-i", input_url,
+        "-i", sess.stream.playlist_url,
         # yadif: deinterlace 1080i OTA broadcast so browsers can render video
         "-vf", "yadif",
         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
@@ -376,22 +365,33 @@ async def start_transcoder(session_id: str, input_url: str):
         "-hls_time", "6",
         "-hls_list_size", "6",
         "-hls_segment_filename", "%03d.ts",
-        "-hls_flags", "delete_segments+independent_segments",
+        # Keep one continuous playlist if FFmpeg has to be restarted
+        "-hls_flags", "delete_segments+independent_segments+append_list+omit_endlist",
         "-loglevel", "info",
         "playlist.m3u8"
     ]
 
-    with open(log_file, "w") as f:
-        f.write(f"Starting FFmpeg for session {session_id}\n")
-        f.write(f"Input: {input_url}\n")
-        f.write(f"Command: {' '.join(cmd)}\n\n")
-        f.flush()
-        
-        proc = subprocess.Popen(
-            cmd,
-            stdout=f,
-            stderr=subprocess.STDOUT,
-            cwd=session_dir
-        )
+    log_file.write_text(
+        f"Starting FFmpeg for session {session_id}\n"
+        f"Input: {sess.stream.playlist_url}\n"
+        f"Command: {' '.join(cmd)}\n\n"
+    )
 
-    transcode_procs[session_id] = proc
+    def launch():
+        with open(log_file, "a") as f:
+            sess.launch(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=session_dir)
+
+    launch()
+    sess.supervisor = asyncio.create_task(_keep_transcoding(session_id, sess, launch))
+
+
+async def _keep_transcoding(session_id: str, sess: StreamSession, launch: Callable[[], None]):
+    """Restart FFmpeg if it exits while the stream is still open."""
+    while state.get_session(session_id) is sess:
+        if sess.proc.poll() is None:
+            await asyncio.sleep(1)
+        elif await state.wait_to_restart(session_id, sess):
+            launch()
+        else:
+            # Without the session the player gets an error instead of a frozen picture
+            state.stop_session(session_id)

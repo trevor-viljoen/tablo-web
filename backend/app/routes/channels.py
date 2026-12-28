@@ -1,9 +1,9 @@
 import platform
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 from ..log_buffer import recent_logs
@@ -27,7 +27,7 @@ async def debug_report():
     """Collect server-side diagnostics for bug reports (no PII)."""
     dev = state.active_device
     return {
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "server": {
             "python": sys.version,
             "platform": platform.platform(),
@@ -92,7 +92,7 @@ async def get_guide():
     try:
         return await state.get_guide_data()
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Guide error: {e}")
+        raise HTTPException(status_code=502, detail=f"Guide error: {e}") from e
 
 
 @router.get("/guide-grid/stream")
@@ -113,7 +113,7 @@ async def get_guide_grid():
     try:
         return await state.get_grid_guide()
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Guide grid error: {e}")
+        raise HTTPException(status_code=502, detail=f"Guide grid error: {e}") from e
 
 
 @router.get("/library")
@@ -123,7 +123,19 @@ async def get_library():
     try:
         return await state.get_recordings()
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Library error: {e}")
+        raise HTTPException(status_code=502, detail=f"Library error: {e}") from e
+
+
+@router.get("/recording-image/{image_id}")
+async def recording_image(image_id: int):
+    """Serve a recording's still, so browsers never contact the Tablo directly."""
+    if not state.is_authenticated:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        content, media_type = await state.fetch_image(image_id)
+    except Exception as e:
+        raise HTTPException(status_code=404, detail="Image not available") from e
+    return Response(content, media_type=media_type, headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.get("", response_model=list[ChannelOut])
@@ -133,9 +145,9 @@ async def list_channels(refresh: bool = Query(False), include_ott: bool = Query(
     try:
         channels = await state.channels(refresh=refresh, include_ott=include_ott)
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Tablo error: {e}")
+        raise HTTPException(status_code=502, detail=f"Tablo error: {e}") from e
 
     return [
         ChannelOut(

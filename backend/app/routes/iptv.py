@@ -10,15 +10,16 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response, StreamingResponse
 
-from ..state import state
+from ..state import BAD_DATA, REQUEST_ERRORS, TABLO_IMAGE_PORT, state
 
 router = APIRouter(prefix="/api/iptv", tags=["iptv"])
 
 # EPG cache — generated once, refreshed in background every 15 minutes
 _epg_cache: bytes = b""
-_epg_cache_time: float = 0.0
-_epg_cache_base: str = ""
+_epg_expires: float = 0.0
+_epg_cache_key: tuple[str, str | None] | None = None
 _epg_lock = asyncio.Lock()
+_EPG_RETRY = 300  # seconds — how soon to rebuild after an incomplete guide
 _EPG_TTL = 14400  # seconds — 4 hours (EPG build fetches ~15k airings, worth keeping longer)
 
 # Program-artwork resolver cache: parent object path -> (image_id | None, monotonic ts).
@@ -27,13 +28,38 @@ _EPG_TTL = 14400  # seconds — 4 hours (EPG build fetches ~15k airings, worth k
 # actually fetches that program's image.
 _art_cache: dict[str, tuple[int | None, float]] = {}
 _ART_TTL = 86400  # seconds — 24h; series/movie artwork is effectively static
-# Tablo serves images over an unauthenticated port that 302-redirects to the
-# backing JPEG; the signed API lives on a different port (local_url).
-_TABLO_IMAGE_PORT = 8887
 
 
-async def _build_epg(base: str) -> bytes:
-    grid = await state.get_epg_guide()
+def _add_episode_ids(prog: Element, air: dict, start: datetime) -> None:
+    """Identify an episode so DVRs can record a series and skip repeats.
+
+    ``dd_progid`` is the guide's own ID: the same for every showing of one
+    episode. News and similar shows only have an ID for the whole show, ending
+    in 0000, so the air time is added to keep their airings apart.
+
+    Jellyfin only offers series recording for programmes with an episode number,
+    so those without one are numbered by date: season 2026, episode 1228.
+    """
+    program_id = air.get("program_id") or ""
+    names_episode = bool(program_id) and not program_id.endswith("0000")
+    if program_id:
+        suffix = "" if names_episode else f".{start:%Y%m%d%H%M}"
+        SubElement(prog, "episode-num", system="dd_progid").text = program_id + suffix
+
+    season, episode = air.get("season") or 0, air.get("episode") or 0
+    if season <= 0 or episode <= 0:
+        if names_episode and air.get("first_aired"):
+            first = datetime.fromisoformat(air["first_aired"])
+            season, episode = first.year, int(f"{first:%m%d}")
+        else:
+            season, episode = start.year, int(f"{start:%m%d%H%M}")
+    # xmltv_ns counts from zero
+    SubElement(prog, "episode-num", system="xmltv_ns").text = f"{season - 1}.{episode - 1}."
+
+
+async def _build_epg(base: str) -> tuple[bytes, bool]:
+    """Build the XMLTV guide. Returns (xml, complete)."""
+    grid, complete = await state.get_epg_guide()
 
     tv = Element("tv", attrib={
         "source-info-name": "Tablo",
@@ -63,7 +89,7 @@ async def _build_epg(base: str) -> bytes:
             if not start_str:
                 continue
             try:
-                start_dt = datetime.fromisoformat(start_str.replace("Z", "+00:00"))
+                start_dt = datetime.fromisoformat(start_str)
                 stop_dt = start_dt + timedelta(seconds=air.get("duration") or 3600)
                 fmt = "%Y%m%d%H%M%S %z"
                 prog = SubElement(
@@ -72,10 +98,22 @@ async def _build_epg(base: str) -> bytes:
                     stop=stop_dt.strftime(fmt),
                     channel=ch_id,
                 )
+                is_movie = air.get("kind") == "movieAiring"
+                is_sport = air.get("kind") == "sportEvent"
+
+                # Element order follows the XMLTV DTD
                 SubElement(prog, "title").text = air.get("title") or "Unknown"
+                if air.get("subtitle"):
+                    SubElement(prog, "sub-title").text = air["subtitle"]
                 if air.get("description"):
                     SubElement(prog, "desc").text = air["description"]
-                for genre in (air.get("genres") or []):
+                if is_movie and air.get("release_year"):
+                    SubElement(prog, "date").text = str(air["release_year"])
+                genres = list(air.get("genres") or [])
+                extra = "Movie" if is_movie else "Sports" if is_sport else None
+                if extra and extra not in genres:
+                    genres.insert(0, extra)
+                for genre in genres:
                     SubElement(prog, "category").text = genre
                 # Lazy artwork: Jellyfin resolves this only for programmes it
                 # displays, so the 15k-airing build stays cheap.
@@ -85,31 +123,38 @@ async def _build_epg(base: str) -> bytes:
                         prog, "icon",
                         src=f"{base}/api/iptv/art?p={quote(art_path, safe='')}",
                     )
-            except Exception:
+                if not is_movie:
+                    _add_episode_ids(prog, air, start_dt)
+            except BAD_DATA:
                 continue
 
-    return (
+    xml = (
         b'<?xml version="1.0" encoding="UTF-8"?>\n'
         b'<!DOCTYPE tv SYSTEM "xmltv.dtd">\n'
         + tostring(tv, encoding="unicode").encode("utf-8")
     )
+    return xml, complete
 
 
 async def _get_epg_cached(base: str) -> bytes:
-    global _epg_cache, _epg_cache_time, _epg_cache_base
-    now = time.monotonic()
+    global _epg_cache, _epg_expires, _epg_cache_key
+    key = (base, state.active_device.sid if state.active_device else None)
 
-    fresh = _epg_cache and now - _epg_cache_time < _EPG_TTL and _epg_cache_base == base
-    if fresh:
+    def usable() -> bool:
+        return bool(_epg_cache) and _epg_cache_key == key and time.monotonic() < _epg_expires
+
+    if usable():
         return _epg_cache
 
     async with _epg_lock:
         # Re-check after acquiring lock
-        if _epg_cache and time.monotonic() - _epg_cache_time < _EPG_TTL and _epg_cache_base == base:
+        if usable():
             return _epg_cache
-        _epg_cache = await _build_epg(base)
-        _epg_cache_time = time.monotonic()
-        _epg_cache_base = base
+        xml, complete = await _build_epg(base)
+        # An older full guide is more use than a new one with holes in it
+        if complete or not _epg_cache or _epg_cache_key != key:
+            _epg_cache, _epg_cache_key = xml, key
+        _epg_expires = time.monotonic() + (_EPG_TTL if complete else _EPG_RETRY)
         return _epg_cache
 
 
@@ -196,7 +241,7 @@ async def program_art(p: str = Query(...)):
                 if img.get("image_id"):
                     image_id = img["image_id"]
                     break
-        except Exception:
+        except (*REQUEST_ERRORS, *BAD_DATA):
             image_id = None
         _art_cache[p] = (image_id, now)
 
@@ -205,7 +250,7 @@ async def program_art(p: str = Query(...)):
 
     host = urlparse(state.active_device.local_url).hostname
     return RedirectResponse(
-        f"http://{host}:{_TABLO_IMAGE_PORT}/images/{image_id}",
+        f"http://{host}:{TABLO_IMAGE_PORT}/images/{image_id}",
         status_code=302,
     )
 
@@ -214,7 +259,7 @@ async def _tuner_count() -> int:
     try:
         info = await state.request_device("GET", "/server/info")
         return int(info.get("model", {}).get("tuners", 4))
-    except Exception:
+    except (*REQUEST_ERRORS, *BAD_DATA):
         return 4
 
 
@@ -333,39 +378,38 @@ async def live_stream(identifier: str, request: Request):
     try:
         session_id, sess = await state.start_stream(identifier)
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Stream error: {e}")
+        raise HTTPException(status_code=502, detail=f"Stream error: {e}") from e
 
-    playlist_url = sess.stream.playlist_url
-
-    proc = subprocess.Popen(
-        [
-            "ffmpeg", "-y",
-            "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
-            "-i", playlist_url,
-            "-c", "copy",
-            "-f", "mpegts",
-            "pipe:1",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
+    cmd = [
+        "ffmpeg", "-y",
+        "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
+        "-i", sess.stream.playlist_url,
+        "-c", "copy",
+        "-f", "mpegts",
+        "pipe:1",
+    ]
+    pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL}
+    try:
+        sess.launch(cmd, **pipes)
+    except OSError as e:
+        state.stop_session(session_id)
+        raise HTTPException(status_code=500, detail=f"Could not start FFmpeg: {type(e).__name__}")
 
     async def generate():
         loop = asyncio.get_event_loop()
         try:
             while True:
-                chunk = await loop.run_in_executor(None, proc.stdout.read, 65536)
+                chunk = await loop.run_in_executor(None, sess.proc.stdout.read, 65536)
                 if not chunk:
-                    break
+                    if not await state.wait_to_restart(session_id, sess):
+                        break
+                    sess.launch(cmd, **pipes)
+                    continue
+                sess.touch()
                 yield chunk
         finally:
-            try:
-                proc.kill()
-                proc.wait()
-            except Exception:
-                pass
             state.stop_session(session_id)
 
     return StreamingResponse(

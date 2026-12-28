@@ -148,5 +148,6 @@ export const api = {
   },
 
   stopStream: (sessionId: string) =>
-    req<{ ok: boolean }>(`/stream/${sessionId}`, { method: "DELETE" }),
+    // keepalive lets the request finish even while the page is closing
+    req<{ ok: boolean }>(`/stream/${sessionId}`, { method: "DELETE", keepalive: true }),
 };

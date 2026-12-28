@@ -1,4 +1,4 @@
-import json
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -6,21 +6,30 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from . import log_buffer as _log_buffer
 from .routes import auth, channels, iptv, stream
-from .state import state, CONFIG_PATH
+from .state import state
 
 _log_buffer.install()
 
+LOGIN_RETRY_DELAYS = (5, 15, 30, 60, 120, 300)
+
+
+async def _retry_login() -> None:
+    """Keep trying the saved account, e.g. when the network is slow to come up."""
+    for delay in LOGIN_RETRY_DELAYS:
+        await asyncio.sleep(delay)
+        if state.is_authenticated or await state.restore_login():
+            return
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if CONFIG_PATH.exists():
-        try:
-            cfg = json.loads(CONFIG_PATH.read_text())
-            if cfg.get("email") and cfg.get("password"):
-                await state.login(cfg["email"], cfg["password"])
-        except Exception:
-            pass
+    tasks = [asyncio.create_task(state.watch_streams())]
+    if not await state.restore_login():
+        tasks.append(asyncio.create_task(_retry_login()))
     yield
-    await state.http.aclose()
+    for task in tasks:
+        task.cancel()
+    await state.shutdown()
 
 app = FastAPI(title="Tablo Web", lifespan=lifespan)
 

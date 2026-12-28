@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { api, type GuideChannel, type GridChannel } from "../api/tablo";
+import { api, type AuthStatus, type GuideChannel, type GridChannel } from "../api/tablo";
 import { ChannelCard } from "./ChannelCard";
 import { VideoPlayer } from "./VideoPlayer";
 import { LibraryView } from "./LibraryView";
@@ -99,7 +99,7 @@ export function ChannelGrid({ onLogout }: Props) {
   const [contentFilter, setContentFilter] = useState<ContentFilter>("all");
   const [activeTab, setTab] = useState<Tab>("live");
   const [now, setNow] = useState(() => Date.now());
-  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [account, setAccount] = useState<AuthStatus | null>(null);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 60_000);
@@ -107,7 +107,7 @@ export function ChannelGrid({ onLogout }: Props) {
   }, []);
 
   useEffect(() => {
-    api.status().then(s => setUserEmail(s.email)).catch(() => {});
+    api.status().then(setAccount).catch(() => {});
   }, []);
 
   const { channels, loading: isLoading } = useGuideStream(activeTab === "live");
@@ -218,7 +218,12 @@ export function ChannelGrid({ onLogout }: Props) {
             )}
 
             <div className="flex items-center gap-4 ml-4">
-              <ProfileMenu email={userEmail} onLogout={onLogout} />
+              <ProfileMenu
+                email={account?.email ?? null}
+                devices={account?.devices ?? []}
+                activeSid={account?.active_sid ?? null}
+                onLogout={onLogout}
+              />
             </div>
           </div>
         </header>
