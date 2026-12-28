@@ -28,8 +28,8 @@ def _airing(path, parent, start="2026-12-28T01:00Z", **extra):
     }
 
 
-def _ids(programme):
-    return {e.get("system"): e.text for e in programme.findall("episode-num")}
+def _ids(program):
+    return {e.get("system"): e.text for e in program.findall("episode-num")}
 
 
 DEVICE = {
@@ -86,7 +86,7 @@ def tablo(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_guide_rows_say_what_the_channel_and_programmes_are(tablo):
+async def test_guide_rows_say_what_the_channel_and_programs_are(tablo):
     streamed = [json.loads(line) async for line in tablo.stream_grid_guide_data()]
     assert [row["kind"] for row in streamed] == ["ota", "ota"]
     assert [a["kind"] for a in streamed[-1]["airings"]] == ["movieAiring", "sportEvent", None, None]

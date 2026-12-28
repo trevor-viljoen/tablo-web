@@ -42,7 +42,7 @@ describe("GuideGridView", () => {
     screen.getByText("Nothing matches this filter");
   });
 
-  it("leaves out programmes beyond the timeline", async () => {
+  it("leaves out programs beyond the timeline", async () => {
     vi.spyOn(api, "guideGridStream").mockImplementation(() => rows(channel));
     render(<GuideGridView onPlay={() => {}} />);
     await screen.findByText("On now");

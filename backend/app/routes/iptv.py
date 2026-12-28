@@ -24,7 +24,7 @@ _EPG_TTL = 14400  # seconds — 4 hours (EPG build fetches ~15k airings, worth k
 
 # Program-artwork resolver cache: parent object path -> (image_id | None, monotonic ts).
 # image_ids live on the series/movie object, not the airing, so the EPG embeds a
-# lazy /art?p=<parent_path> URL per programme and resolves it only when Jellyfin
+# lazy /art?p=<parent_path> URL per program and resolves it only when Jellyfin
 # actually fetches that program's image.
 _art_cache: dict[str, tuple[int | None, float]] = {}
 _ART_TTL = 86400  # seconds — 24h; series/movie artwork is effectively static
@@ -37,7 +37,7 @@ def _add_episode_ids(prog: Element, air: dict, start: datetime) -> None:
     episode. News and similar shows only have an ID for the whole show, ending
     in 0000, so the air time is added to keep their airings apart.
 
-    Jellyfin only offers series recording for programmes with an episode number,
+    Jellyfin only offers series recording for programs with an episode number,
     so those without one are numbered by date: season 2026, episode 1228.
     """
     program_id = air.get("program_id") or ""
@@ -115,7 +115,7 @@ async def _build_epg(base: str) -> tuple[bytes, bool]:
                     genres.insert(0, extra)
                 for genre in genres:
                     SubElement(prog, "category").text = genre
-                # Lazy artwork: Jellyfin resolves this only for programmes it
+                # Lazy artwork: Jellyfin resolves this only for programs it
                 # displays, so the 15k-airing build stays cheap.
                 art_path = air.get("art_path")
                 if art_path:

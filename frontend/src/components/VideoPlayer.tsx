@@ -14,7 +14,6 @@ const KEEPALIVE_MS = 60_000;
 export function VideoPlayer({ channel, recording, onClose }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const { load, destroy, error: playerError } = usePlayer(videoRef);
-  const [sessionId, setSessionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(true);
@@ -31,21 +30,21 @@ export function VideoPlayer({ channel, recording, onClose }: Props) {
   // Start stream on mount
   useEffect(() => {
     let cancelled = false;
+    let sessionId: string | null = null;
 
     // Broadcasts are encoded as MPEG-2 video, which no browser can decode: hls.js
     // would play only the audio. Recordings hold the same video. Always transcode both.
     const starting = recordingPath
       ? api.startRecording(recordingPath)
-      : api.startStream(channelId!, channelKind === "ota");
+      : api.startStream(channelId!, channelKind === "ota" ? true : undefined);
     starting
       .then(({ session_id, stream_url }) => {
         if (cancelled) {
-          // The player closed while the stream was starting, so nothing else
-          // knows about this session. Stop it here or it keeps a tuner busy.
+          // The server may have created a session while the request was pending.
           api.stopStream(session_id).catch(() => {});
           return;
         }
-        setSessionId(session_id);
+        sessionId = session_id;
         load(stream_url);
         setLoading(false);
       })
@@ -56,29 +55,24 @@ export function VideoPlayer({ channel, recording, onClose }: Props) {
         }
       });
 
-    return () => {
-      cancelled = true;
-      destroy();
-    };
-  }, [channelId, channelKind, recordingPath, load, destroy]);
-
-  // Stop the stream when the player closes, or when the page itself goes away:
-  // closing a tab doesn't unmount React, so it needs its own handler.
-  useEffect(() => {
-    if (!sessionId) return;
-    const stop = () => { api.stopStream(sessionId).catch(() => {}); };
+    // Closing a tab doesn't unmount React, so it needs its own handler. A
+    // persisted page may be shown again, and would still need its stream.
     const onPageHide = (e: PageTransitionEvent) => {
-      // A persisted page may be shown again, and would still need its stream
-      if (!e.persisted) stop();
+      if (sessionId && !e.persisted) api.stopStream(sessionId).catch(() => {});
     };
     window.addEventListener("pagehide", onPageHide);
-    const keepalive = setInterval(() => { api.keepStream(sessionId).catch(() => {}); }, KEEPALIVE_MS);
+    const keepalive = setInterval(() => {
+      if (sessionId) api.keepStream(sessionId).catch(() => {});
+    }, KEEPALIVE_MS);
+
     return () => {
+      cancelled = true;
       clearInterval(keepalive);
       window.removeEventListener("pagehide", onPageHide);
-      stop();
+      destroy();
+      if (sessionId) api.stopStream(sessionId).catch(() => {});
     };
-  }, [sessionId]);
+  }, [channelId, channelKind, recordingPath, load, destroy]);
 
   const toggleMute = useCallback(() => {
     const video = videoRef.current;

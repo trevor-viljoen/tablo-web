@@ -114,6 +114,13 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json();
 }
 
+/** Adds the quality chosen on this device, unless it is the server's default. */
+function withQuality(url: string, params: Record<string, string>): string {
+  const quality = getQuality();
+  const query = new URLSearchParams(quality === "standard" ? params : { ...params, quality }).toString();
+  return query ? `${url}?${query}` : url;
+}
+
 export const api = {
   status: () => req<AuthStatus>("/auth/status"),
 
@@ -141,17 +148,14 @@ export const api = {
 
   library: () => req<Recording[]>("/channels/library"),
 
-  startStream: (identifier: string, transcode: boolean) =>
+  startStream: (identifier: string, transcode?: boolean) =>
     req<StreamStart>(
-      `/stream/${identifier}?${new URLSearchParams({ transcode: String(transcode), quality: getQuality() })}`,
+      withQuality(`/stream/${identifier}`, transcode === undefined ? {} : { transcode: String(transcode) }),
       { method: "POST" }
     ),
 
   startRecording: (path: string) =>
-    req<StreamStart>(
-      `/recordings/stream?${new URLSearchParams({ path, quality: getQuality() })}`,
-      { method: "POST" }
-    ),
+    req<StreamStart>(withQuality("/recordings/stream", { path }), { method: "POST" }),
 
   keepStream: (sessionId: string) =>
     req<{ ok: boolean }>(`/stream/${sessionId}/keepalive`, { method: "POST" }),

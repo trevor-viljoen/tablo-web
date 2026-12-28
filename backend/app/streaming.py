@@ -62,7 +62,7 @@ SendToDevice = Callable[[TabloDevice, str, str], Awaitable[httpx.Response]]
 
 
 def describe_error(e: Exception) -> str:
-    """Summarise an error without its URL, which can contain a stream token."""
+    """Summarize an error without its URL, which can contain a stream token."""
     if isinstance(e, httpx.HTTPStatusError):
         return f"HTTP {e.response.status_code}"
     return type(e).__name__

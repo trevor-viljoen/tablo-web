@@ -150,6 +150,12 @@ If you encounter a bug, please follow these steps to help us diagnose the issue:
 
 ---
 
+## Contributors
+
+Thank you to everyone who has contributed code. See [CONTRIBUTORS.md](CONTRIBUTORS.md).
+
+---
+
 ## Support & Donations
 
 If you find this project useful and would like to support its development, you can buy me a coffee!

@@ -62,7 +62,7 @@ def _local_airing(a: dict) -> dict:
     event = a.get("event") or {}
     movie = a.get("movie_airing") or {}
 
-    # The Tablo doesn't label over-the-air programmes, but the parent object
+    # The Tablo doesn't label over-the-air programs, but the parent object
     # says what they are. These names match the ones the cloud guide uses.
     if a.get("movie_path"):
         kind = "movieAiring"
