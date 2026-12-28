@@ -46,8 +46,16 @@ export function VideoPlayer({ channel, onClose }: Props) {
         }
       });
 
+    // Closing a tab doesn't unmount React, so it needs its own handler. A
+    // persisted page may be shown again, and would still need its stream.
+    const onPageHide = (e: PageTransitionEvent) => {
+      if (sessionId && !e.persisted) api.stopStream(sessionId).catch(() => {});
+    };
+    window.addEventListener("pagehide", onPageHide);
+
     return () => {
       cancelled = true;
+      window.removeEventListener("pagehide", onPageHide);
       destroy();
       if (sessionId) api.stopStream(sessionId).catch(() => {});
     };

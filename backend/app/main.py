@@ -1,30 +1,35 @@
-import json
-import logging
+import asyncio
 from contextlib import asynccontextmanager
 
-import requests
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from tablo_api.auth import TabloAuthError
 
 from . import log_buffer as _log_buffer
 from .routes import auth, channels, iptv, stream
-from .state import BAD_DATA, CONFIG_PATH, state
+from .state import state
 
 _log_buffer.install()
-log = logging.getLogger(__name__)
+
+LOGIN_RETRY_DELAYS = (5, 15, 30, 60, 120, 300)
+
+
+async def _retry_login() -> None:
+    """Keep trying the saved account, e.g. when the network is slow to come up."""
+    for delay in LOGIN_RETRY_DELAYS:
+        await asyncio.sleep(delay)
+        if state.is_authenticated or await state.restore_login():
+            return
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if CONFIG_PATH.exists():
-        try:
-            cfg = json.loads(CONFIG_PATH.read_text())
-            if cfg.get("email") and cfg.get("password"):
-                await state.login(cfg["email"], cfg["password"])
-        except (requests.RequestException, TabloAuthError, OSError, *BAD_DATA) as e:
-            log.warning("Could not sign in with the saved account (%s)", type(e).__name__)
+    tasks = [asyncio.create_task(state.watch_streams())]
+    if not await state.restore_login():
+        tasks.append(asyncio.create_task(_retry_login()))
     yield
-    await state.http.aclose()
+    for task in tasks:
+        task.cancel()
+    await state.shutdown()
 
 app = FastAPI(title="Tablo Web", lifespan=lifespan)
 

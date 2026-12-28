@@ -1,12 +1,14 @@
 import { useState, useRef, useEffect, useCallback } from "react";
-import { api } from "../api/tablo";
+import { api, type AuthStatus } from "../api/tablo";
 
 interface Props {
   email: string | null;
+  devices: AuthStatus["devices"];
+  activeSid: string | null;
   onLogout: () => void;
 }
 
-export function ProfileMenu({ email, onLogout }: Props) {
+export function ProfileMenu({ email, devices, activeSid, onLogout }: Props) {
   const [open, setOpen] = useState(false);
   const [generating, setGenerating] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -49,6 +51,12 @@ export function ProfileMenu({ email, onLogout }: Props) {
     }
   }, []);
 
+  const switchDevice = async (sid: string) => {
+    await api.selectDevice(sid);
+    // Channels, guide and recordings all belong to one Tablo, so start afresh
+    window.location.reload();
+  };
+
   const initials = email
     ? email.slice(0, 2).toUpperCase()
     : "?";
@@ -73,6 +81,18 @@ export function ProfileMenu({ email, onLogout }: Props) {
           )}
 
           <div className="p-2">
+            {devices.length > 1 && (
+              <label className="block px-3 pt-1 pb-3 text-xs text-white/70">
+                Tablo
+                <select
+                  value={activeSid ?? ""}
+                  onChange={e => void switchDevice(e.target.value)}
+                  className="mt-1 w-full h-11 px-3 rounded-xl bg-surface-overlay border border-white/10 text-sm text-white"
+                >
+                  {devices.map(d => <option key={d.sid} value={d.sid}>{d.name}</option>)}
+                </select>
+              </label>
+            )}
             <button
               onClick={generateDebugReport}
               disabled={generating}

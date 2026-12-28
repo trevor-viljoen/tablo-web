@@ -1,9 +1,13 @@
 import { useEffect, useRef, useCallback, useState } from "react";
 import Hls from "hls.js";
 
+// Attempts to recover playback before giving up. Reset once video flows again.
+const MAX_RECOVERIES = 5;
+
 export function usePlayer(videoRef: React.RefObject<HTMLVideoElement | null>) {
   const hlsRef = useRef<Hls | null>(null);
   const nativeErrorHandler = useRef<(() => void) | null>(null);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback((url: string) => {
@@ -18,6 +22,7 @@ export function usePlayer(videoRef: React.RefObject<HTMLVideoElement | null>) {
       nativeErrorHandler.current = null;
     }
 
+    if (retryTimer.current) clearTimeout(retryTimer.current);
     hlsRef.current?.destroy();
     hlsRef.current = null;
 
@@ -57,13 +62,35 @@ export function usePlayer(videoRef: React.RefObject<HTMLVideoElement | null>) {
         });
       });
 
+      let recoveries = 0;
+      hls.on(Hls.Events.FRAG_BUFFERED, () => { recoveries = 0; });
+
       hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) {
-          setError(`HLS Fatal Error: ${data.type} - ${data.details}`);
-          hls.destroy();
-        } else {
+        if (!data.fatal) {
           console.warn("HLS Non-fatal error:", data.details);
+          return;
         }
+
+        // "Fatal" only means hls.js stopped trying by itself. A dropped
+        // connection or a bad segment is usually recoverable; a playlist that
+        // never loaded is not, because there is nothing to resume.
+        const started = hls.levels.length > 0;
+        if (started && recoveries < MAX_RECOVERIES) {
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            const delay = 1000 * 2 ** recoveries;
+            recoveries += 1;
+            retryTimer.current = setTimeout(() => hls.startLoad(), delay);
+            return;
+          }
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            recoveries += 1;
+            hls.recoverMediaError();
+            return;
+          }
+        }
+
+        setError(`HLS Fatal Error: ${data.type} - ${data.details}`);
+        hls.destroy();
       });
 
       hlsRef.current = hls;
@@ -89,6 +116,7 @@ export function usePlayer(videoRef: React.RefObject<HTMLVideoElement | null>) {
       video.removeEventListener("error", nativeErrorHandler.current);
       nativeErrorHandler.current = null;
     }
+    if (retryTimer.current) clearTimeout(retryTimer.current);
     hlsRef.current?.destroy();
     hlsRef.current = null;
     if (video) {
@@ -96,7 +124,10 @@ export function usePlayer(videoRef: React.RefObject<HTMLVideoElement | null>) {
     }
   }, [videoRef]);
 
-  useEffect(() => () => { hlsRef.current?.destroy(); }, []);
+  useEffect(() => () => {
+    if (retryTimer.current) clearTimeout(retryTimer.current);
+    hlsRef.current?.destroy();
+  }, []);
 
   return { load, destroy, error };
 }

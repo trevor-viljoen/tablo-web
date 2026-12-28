@@ -3,7 +3,7 @@ import sys
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 from ..log_buffer import recent_logs
@@ -124,6 +124,18 @@ async def get_library():
         return await state.get_recordings()
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Library error: {e}") from e
+
+
+@router.get("/recording-image/{image_id}")
+async def recording_image(image_id: int):
+    """Serve a recording's still, so browsers never contact the Tablo directly."""
+    if not state.is_authenticated:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        content, media_type = await state.fetch_image(image_id)
+    except Exception as e:
+        raise HTTPException(status_code=404, detail="Image not available") from e
+    return Response(content, media_type=media_type, headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.get("", response_model=list[ChannelOut])
