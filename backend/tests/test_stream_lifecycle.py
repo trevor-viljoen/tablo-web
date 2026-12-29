@@ -197,13 +197,35 @@ async def test_live_transcode_keeps_going_when_ffmpeg_exits(monkeypatch, tmp_pat
     await transcode.stop()
 
 
+class Browser:
+    """Stands in for the request, which knows whether its browser is still there."""
+
+    def __init__(self, left: bool) -> None:
+        self.left = left
+
+    async def is_disconnected(self) -> bool:
+        return self.left
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("left", [False, True])
+async def test_a_channel_is_stopped_if_its_viewer_left_while_it_started(streams, monkeypatch, left):
+    monkeypatch.setattr(stream_routes, "_require_auth", lambda: None)
+    monkeypatch.setattr(stream_routes.state, "streams", streams)
+    monkeypatch.setattr(stream_routes.state, "require_device", lambda: DEVICE)
+    await stream_routes.start_stream(Browser(left), "c1", False, "standard")
+    assert len(streams.viewers) == (0 if left else 1)
+    await streams.shutdown()
+    assert streams.calls == [("DELETE", "/player/sessions/tok1")]
+
+
 @pytest.mark.anyio
 async def test_starting_a_channel_waits_until_its_video_is_ready(streams, monkeypatch):
     """iPhones never start if they have to wait long for the first playlist."""
     monkeypatch.setattr(stream_routes, "_require_auth", lambda: None)
     monkeypatch.setattr(stream_routes.state, "streams", streams)
     monkeypatch.setattr(stream_routes.state, "require_device", lambda: DEVICE)
-    starting = asyncio.create_task(stream_routes.start_stream("c1", True, "standard"))
+    starting = asyncio.create_task(stream_routes.start_stream(Browser(False), "c1", True, "standard"))
     await asyncio.sleep(0.3)
     assert not starting.done()
 

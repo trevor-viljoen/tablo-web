@@ -122,6 +122,7 @@ async def start_recording(path: str = Query(...), quality: str = Query(default="
 
 @router.post("/stream/{identifier}")
 async def start_stream(
+    request: Request,
     identifier: str,
     transcode: bool = Query(default=False),
     quality: str = Query(default="standard"),
@@ -146,6 +147,11 @@ async def start_stream(
         # iPhones never start if their first playlist takes more than a few
         # seconds, so have it ready before the player is told where it is
         await viewer.transcode.playlist()
+
+    # Someone who left while it was starting never learns the session's ID, so
+    # they can't stop it. Without this it would hold its tuner for 10 minutes.
+    if await request.is_disconnected():
+        state.streams.close(session_id)
     return _started(session_id, transcode)
 
 
