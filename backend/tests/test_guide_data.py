@@ -38,7 +38,7 @@ DEVICE = {
     "/guide/channels/1": {"path": "/guide/channels/1", "channel": {"channel_identifier": "c1"}},
     "/guide/airings": [f"/a/{n}" for n in range(4)],
     "/a/0": _airing("/a/0", {"movie_path": "/guide/movies/1"}, movie_airing={"release_year": 1999}),
-    "/a/1": _airing("/a/1", {"sport_path": "/guide/sports/1"}, event={"title": "A at B", "description": "Game", "tms_id": "EP000000010001"}),
+    "/a/1": _airing("/a/1", {"sport_path": "/guide/sports/1"}, event={"title": "A at B", "description": "Game", "teams": [{"name": "A"}, {"name": "B"}], "tms_id": "EP000000010001"}),
     "/a/2": _airing(
         "/a/2", {"series_path": "/guide/series/1"},
         episode={"title": "Pilot", "number": 3, "season_number": 2, "description": "D", "tms_id": "EP000000020003"},
@@ -152,8 +152,11 @@ async def test_epg_describes_movies_sports_and_episodes(tablo):
     assert movie.findtext("date") == "1999"
     assert movie.find("episode-num") is None and movie.find("sub-title") is None
 
-    assert sport.findtext("category") == "Sports"
-    assert (sport.findtext("sub-title"), sport.findtext("desc")) == ("A at B", "Game")
+    # A game is named by its teams, with the league as a category
+    assert [c.text for c in sport.findall("category")] == ["Sports", "Show"]
+    assert (sport.findtext("title"), sport.findtext("desc")) == ("A at B", "Game")
+    assert sport.find("sub-title") is None
+    assert sport.find("icon").get("src") == "http://h/api/iptv/art?p=%2Fguide%2Fsports%2F1"
     # Apps show season and episode to viewers, so none are made up
     assert _ids(sport) == {"dd_progid": "EP000000010001"}
 
@@ -167,11 +170,22 @@ async def test_epg_describes_movies_sports_and_episodes(tablo):
 
 
 @pytest.mark.anyio
-async def test_epg_leaves_a_sport_without_a_matchup_alone(tablo):
-    tablo.device["/a/1"] = {**DEVICE["/a/1"], "event": {"title": None, "tms_id": "SH000000010000"}}
+@pytest.mark.parametrize("subtitle", ["Championship at Las Vegas - Part 1", None])
+async def test_epg_keeps_the_name_of_a_sport_without_teams(tablo, subtitle):
+    event = {"title": subtitle, "teams": [], "tms_id": "SH000000010000"}
+    tablo.device["/a/1"] = {**DEVICE["/a/1"], "event": event}
     sport = ElementTree.fromstring(await iptv._get_epg_cached("http://h")).findall("programme")[1]
-    assert sport.find("sub-title") is None
+    assert (sport.findtext("title"), sport.findtext("sub-title")) == ("Show", subtitle)
     assert set(_ids(sport)) == {"dd_progid"}
+
+
+@pytest.mark.anyio
+async def test_sports_have_artwork(tablo, monkeypatch):
+    monkeypatch.setattr(iptv, "_art_cache", {})
+    monkeypatch.setattr(AppState, "is_authenticated", True)
+    tablo.device["/guide/sports/1"] = {"sport": {"cover_image": {"image_id": 7}}}
+    response = await iptv.program_art(p="/guide/sports/1")
+    assert response.headers["location"].endswith("/images/7")
 
 
 @pytest.mark.anyio

@@ -84,14 +84,16 @@ def _local_airing(a: dict) -> dict:
         "genres": ad.get("genres") or [],
         "kind": kind,
         "subtitle": episode.get("title") or event.get("title"),
+        # Only games between teams list them; poker or a "Week 3" recap doesn't
+        "is_game": bool(event.get("teams")),
         "season": episode.get("season_number"),
         "episode": episode.get("number"),
         "program_id": (episode or event or movie).get("tms_id"),
         "first_aired": episode.get("orig_air_date"),
         "release_year": movie.get("release_year"),
-        # Parent series/movie object path; the EPG resolves artwork from
+        # Parent series/movie/sport object path; the EPG resolves artwork from
         # it lazily (image_ids live on that object, not on the airing).
-        "art_path": a.get("series_path") or a.get("movie_path"),
+        "art_path": a.get("series_path") or a.get("movie_path") or a.get("sport_path"),
     }
 
 

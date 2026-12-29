@@ -114,8 +114,13 @@ async def _build_epg(base: str) -> tuple[bytes, bool]:
                 is_sport = air.get("kind") == "sportEvent"
 
                 # Element order follows the XMLTV DTD
-                SubElement(prog, "title").text = air.get("title") or "Unknown"
-                subtitle = air.get("subtitle")
+                title, subtitle = air.get("title") or "Unknown", air.get("subtitle")
+                league = None
+                if air.get("is_game") and subtitle:
+                    # Name a game by its teams. A subtitle would make Jellyfin
+                    # count it as a series, which Swiftfin leaves out of Sports.
+                    league, title, subtitle = title, subtitle, None
+                SubElement(prog, "title").text = title
                 if not (subtitle or is_movie or is_sport or _is_numbered(air)):
                     # Jellyfin only offers series recording for programs with an
                     # episode number or a subtitle, so news needs one
@@ -130,6 +135,8 @@ async def _build_epg(base: str) -> tuple[bytes, bool]:
                 extra = "Movie" if is_movie else "Sports" if is_sport else None
                 if extra and extra not in genres:
                     genres.insert(0, extra)
+                if league and league not in genres:
+                    genres.append(league)
                 for genre in genres:
                     SubElement(prog, "category").text = genre
                 # Lazy artwork: Jellyfin resolves this only for programs it
@@ -235,7 +242,7 @@ async def epg_xml(request: Request):
 async def program_art(p: str = Query(...)):
     """Resolve a program's artwork lazily.
 
-    ``p`` is a Tablo series/movie object path (e.g. ``/guide/series/123``).
+    ``p`` is a Tablo series/movie/sport object path (e.g. ``/guide/series/123``).
     The image_id lives on that object; we fetch it (cached 24h) and 302 to the
     Tablo's unauthenticated image port, which Jellyfin can reach on the LAN.
     """
@@ -252,7 +259,7 @@ async def program_art(p: str = Query(...)):
         image_id = None
         try:
             obj = await state.request_device("GET", p)
-            node = obj.get("movie") or obj.get("series") or {}
+            node = obj.get("movie") or obj.get("series") or obj.get("sport") or {}
             for key in ("cover_image", "thumbnail_image", "background_image"):
                 img = node.get(key) or {}
                 if img.get("image_id"):
