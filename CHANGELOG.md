@@ -4,6 +4,14 @@ What changed in each release, for people who run tablo-web. The section for a ve
 
 Releases before 0.4.0 are on the [releases page](https://github.com/trevor-viljoen/tablo-web/releases).
 
+## 0.4.1
+
+### Fixed
+
+- **Live TV plays on iPhones and iPads again.** In 0.4.0, broadcast channels stopped within seconds with "Media failed to decode". This affected Safari and other browsers that use Apple's player, such as Brave. (#31)
+
+[All code changes since 0.4.0](https://github.com/trevor-viljoen/tablo-web/compare/v0.4.0...v0.4.1)
+
 ## 0.4.0
 
 ### Before you update
