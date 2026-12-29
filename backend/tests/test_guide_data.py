@@ -33,6 +33,7 @@ def _ids(program):
 
 
 DEVICE = {
+    "/server/location": {"timezone": {"name": "", "raw_offset": -21600, "dst_offset": 0}},
     "/guide/channels": ["/guide/channels/1"],
     "/guide/channels/1": {"path": "/guide/channels/1", "channel": {"channel_identifier": "c1"}},
     "/guide/airings": [f"/a/{n}" for n in range(4)],
@@ -153,23 +154,41 @@ async def test_epg_describes_movies_sports_and_episodes(tablo):
 
     assert sport.findtext("category") == "Sports"
     assert (sport.findtext("sub-title"), sport.findtext("desc")) == ("A at B", "Game")
+    # Apps show season and episode to viewers, so none are made up
+    assert _ids(sport) == {"dd_progid": "EP000000010001"}
 
     assert episode.findtext("sub-title") == "Pilot"
     assert _ids(episode) == {"dd_progid": "EP000000020003", "xmltv_ns": "1.2."}
 
+    # Airs at 7 PM on the 27th, local time. The date lets Jellyfin record the series.
+    assert news.findtext("sub-title") == "Dec 27, 2026"
     # A show-wide ID can't tell airings apart, so the air time is added
-    assert news.find("sub-title") is None
-    assert _ids(news) == {"dd_progid": "SH000000030000.202612280100", "xmltv_ns": "2025.12280099."}
+    assert _ids(news) == {"dd_progid": "SH000000030000.202612280100"}
 
 
-def test_repeats_of_an_unnumbered_episode_share_their_ids():
+@pytest.mark.anyio
+async def test_epg_leaves_a_sport_without_a_matchup_alone(tablo):
+    tablo.device["/a/1"] = {**DEVICE["/a/1"], "event": {"title": None, "tms_id": "SH000000010000"}}
+    sport = ElementTree.fromstring(await iptv._get_epg_cached("http://h")).findall("programme")[1]
+    assert sport.find("sub-title") is None
+    assert set(_ids(sport)) == {"dd_progid"}
+
+
+@pytest.mark.anyio
+async def test_epg_is_built_without_the_time_zone(tablo):
+    del tablo.device["/server/location"]
+    news = ElementTree.fromstring(await iptv._get_epg_cached("http://h")).findall("programme")[3]
+    assert news.findtext("sub-title") == "Dec 28, 2026"
+
+
+def test_repeats_of_an_unnumbered_episode_look_the_same():
     air = {"program_id": "EP000000040007", "first_aired": "2013-04-23"}
-    showings = []
     for day in (1, 2):
+        start = datetime(2026, 12, day, tzinfo=UTC)
         prog = ElementTree.Element("programme")
-        iptv._add_episode_ids(prog, air, datetime(2026, 12, day, tzinfo=UTC))
-        showings.append(_ids(prog))
-    assert showings[0] == showings[1] == {"dd_progid": "EP000000040007", "xmltv_ns": "2012.422."}
+        iptv._add_episode_ids(prog, air, start)
+        assert _ids(prog) == {"dd_progid": "EP000000040007"}
+        assert iptv._date_label(air, start, timedelta()) == "Apr 23, 2013"
 
 
 @pytest.mark.anyio
