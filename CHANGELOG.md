@@ -4,6 +4,14 @@ What changed in each release, for people who run tablo-web. The section for a ve
 
 Releases before 0.4.0 are on the [releases page](https://github.com/trevor-viljoen/tablo-web/releases).
 
+## 0.4.2
+
+### Fixed
+
+- **Channels that are slow to tune start on iPhones and iPads.** The screen could stay black if the first video took about 7 seconds or more to arrive. (#32)
+
+[All code changes since 0.4.1](https://github.com/trevor-viljoen/tablo-web/compare/v0.4.1...v0.4.2)
+
 ## 0.4.1
 
 ### Fixed

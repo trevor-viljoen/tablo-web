@@ -9,6 +9,7 @@ import pytest
 from tablo_api.models import TabloDevice, TabloStream
 
 from app import streaming
+from app.routes import stream as stream_routes
 from app.streaming import (
     CHECK_INTERVAL,
     KEEP_BEHIND,
@@ -194,6 +195,22 @@ async def test_live_transcode_keeps_going_when_ffmpeg_exits(monkeypatch, tmp_pat
     await asyncio.wait_for(failed.wait(), 10)
     assert transcode.log_file.read_text().count("ran") == 3
     await transcode.stop()
+
+
+@pytest.mark.anyio
+async def test_starting_a_channel_waits_until_its_video_is_ready(streams, monkeypatch):
+    """iPhones never start if they have to wait long for the first playlist."""
+    monkeypatch.setattr(stream_routes, "_require_auth", lambda: None)
+    monkeypatch.setattr(stream_routes.state, "streams", streams)
+    monkeypatch.setattr(stream_routes.state, "require_device", lambda: DEVICE)
+    starting = asyncio.create_task(stream_routes.start_stream("c1", True, "standard"))
+    await asyncio.sleep(0.3)
+    assert not starting.done()
+
+    (viewer,) = streams.viewers.values()
+    (viewer.transcode.dir / "playlist.m3u8").write_text("#EXTM3U\n")
+    assert (await asyncio.wait_for(starting, 5))["transcoded"]
+    await streams.shutdown()
 
 
 @pytest.mark.anyio
