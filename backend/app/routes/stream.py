@@ -143,6 +143,9 @@ async def start_stream(
             raise HTTPException(
                 status_code=500, detail=f"Could not start FFmpeg: {type(e).__name__}"
             ) from e
+        # iPhones never start if their first playlist takes more than a few
+        # seconds, so have it ready before the player is told where it is
+        await viewer.transcode.playlist()
     return _started(session_id, transcode)
 
 
