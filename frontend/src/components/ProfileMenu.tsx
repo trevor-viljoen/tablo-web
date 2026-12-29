@@ -73,40 +73,40 @@ export function ProfileMenu({ email, devices, activeSid, onLogout }: Props) {
       <button
         onClick={() => setOpen(v => !v)}
         aria-expanded={open}
-        className="w-11 h-11 rounded-full flex items-center justify-center text-xs font-black text-white/70 hover:text-white transition border border-white/10 hover:border-white/20 bg-white/5 hover:bg-white/10"
+        className="w-11 h-11 rounded-full flex items-center justify-center text-xs font-black text-content-secondary hover:text-content transition border border-line-strong hover:border-line-hover bg-fill hover:bg-fill-strong"
         title="Account"
       >
         {initials}
       </button>
 
       {open && (
-        <div className="absolute right-0 top-12 w-64 rounded-2xl bg-surface-raised border border-white/10 shadow-2xl shadow-black/60 z-50 overflow-hidden">
+        <div className="absolute right-0 top-12 w-64 rounded-2xl bg-surface-raised border border-line-strong shadow-2xl shadow-shade/60 z-50 overflow-hidden">
           {email && (
-            <div className="px-4 py-3 border-b border-white/5">
-              <p className="text-[10px] font-black text-white/30 uppercase tracking-widest mb-0.5">Signed in as</p>
-              <p className="text-sm font-semibold text-white/80 truncate">{email}</p>
+            <div className="px-4 py-3 border-b border-line">
+              <p className="text-[10px] font-black text-content-faint uppercase tracking-widest mb-0.5">Signed in as</p>
+              <p className="text-sm font-semibold text-content/80 truncate">{email}</p>
             </div>
           )}
 
           <div className="p-2">
             {devices.length > 1 && (
-              <label className="block px-3 pt-1 pb-3 text-xs text-white/70">
+              <label className="block px-3 pt-1 pb-3 text-xs text-content-secondary">
                 Tablo
                 <select
                   value={activeSid ?? ""}
                   onChange={e => void switchDevice(e.target.value)}
-                  className="mt-1 w-full h-11 px-3 rounded-xl bg-surface-overlay border border-white/10 text-sm text-white"
+                  className="mt-1 w-full h-11 px-3 rounded-xl bg-surface-overlay border border-line-strong text-sm text-content"
                 >
                   {devices.map(d => <option key={d.sid} value={d.sid}>{d.name}</option>)}
                 </select>
               </label>
             )}
-            <label className="block px-3 pt-1 pb-3 text-xs text-white/70">
+            <label className="block px-3 pt-1 pb-3 text-xs text-content-secondary">
               Video quality
               <select
                 value={quality}
                 onChange={e => changeQuality(e.target.value as Quality)}
-                className="mt-1 w-full h-11 px-3 rounded-xl bg-surface-overlay border border-white/10 text-sm text-white"
+                className="mt-1 w-full h-11 px-3 rounded-xl bg-surface-overlay border border-line-strong text-sm text-content"
               >
                 {QUALITIES.map(q => <option key={q.value} value={q.value}>{q.label}</option>)}
               </select>
@@ -114,7 +114,7 @@ export function ProfileMenu({ email, devices, activeSid, onLogout }: Props) {
             <button
               onClick={generateDebugReport}
               disabled={generating}
-              className="w-full flex items-center gap-3 px-3 min-h-11 rounded-xl text-sm text-white/70 hover:text-white hover:bg-white/5 transition text-left disabled:opacity-50 disabled:cursor-wait"
+              className="w-full flex items-center gap-3 px-3 min-h-11 rounded-xl text-sm text-content-secondary hover:text-content hover:bg-fill transition text-left disabled:opacity-50 disabled:cursor-wait"
             >
               <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
@@ -122,11 +122,11 @@ export function ProfileMenu({ email, devices, activeSid, onLogout }: Props) {
               {generating ? "Generating…" : "Download Debug Report"}
             </button>
 
-            <div className="my-1 border-t border-white/5" />
+            <div className="my-1 border-t border-line" />
 
             <button
               onClick={() => { setOpen(false); onLogout(); }}
-              className="w-full flex items-center gap-3 px-3 min-h-11 rounded-xl text-sm text-red-400/80 hover:text-red-400 hover:bg-red-500/10 transition text-left"
+              className="w-full flex items-center gap-3 px-3 min-h-11 rounded-xl text-sm text-danger/80 hover:text-danger hover:bg-danger-fill/10 transition text-left"
             >
               <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
