@@ -1,0 +1,49 @@
+# Changelog
+
+What changed in each release, for people who run tablo-web. The section for a version becomes its release notes.
+
+Releases before 0.4.0 are on the [releases page](https://github.com/trevor-viljoen/tablo-web/releases).
+
+## 0.4.0
+
+### Before you update
+
+- **The app follows your device's light or dark setting.** If your device is set to light, you'll see the new light theme. To keep the dark one, choose **Theme → Dark** in the account menu.
+- **Games have new names in Jellyfin and Plex.** They're listed by their teams, such as "Home Team at Away Team", instead of by league, and the league is a category. Check any recordings you've scheduled by a league's name.
+- **`latest` now changes only when there's a release.** Until now it changed with every merge. To keep getting every change early, use `edge` instead.
+- **Check old backend logs before sharing them.** If loading channels failed, they can contain an address with your Tablo account token. Look for addresses containing `/account/`. New logs don't include it. (#24)
+
+### New
+
+- **Recordings play in the browser,** and you can skip to any point. (#23)
+- **Light and dark themes.** Choose one in the account menu, or follow your device. (#29)
+- **Shared tuners.** People watching the same channel use one tuner, including across the browser, Plex and Jellyfin. (#23)
+- **Video quality setting** in the account menu: Data saver (480p), Standard or High. Each device remembers its own. (#23)
+- **Volume slider** for live TV. (#23)
+- **Several Tablos on one account.** Switch between them in the account menu. (#19)
+- **Sign-in from Docker secrets or environment variables,** so your password doesn't have to be saved in the data volume. See [Security](https://github.com/trevor-viljoen/tablo-web#security). (#23)
+
+### Better guide in Jellyfin and Plex
+
+- Shows have their episode names and their real season and episode numbers. (#19)
+- Sports have pictures, and movies and sports have categories. (#19, #27)
+- Shows without an episode number or title are labeled with their date. (#27)
+- Programs carry the Tablo's own IDs and, for movies, the release year. (#19)
+
+### Easier to use
+
+- Text is easier to read, and none is smaller than 12px. (#29)
+- The guide scrolls as one piece, so shows stay lined up with their times. (#23)
+- Everything in the header fits on a phone, and buttons are easier to tap. (#23)
+- If the guide can't load, you see a message and a Retry button. (#23)
+
+### Fixed
+
+- Streams stop when you close the player while it's still starting. Thank you to [daichunghy](https://github.com/daichunghy). (#18)
+- Streams stop when you close the tab, or after 10 minutes with nobody watching. (#19)
+- Playback recovers after a short network drop. (#19)
+- The guide's Broadcast and Streaming filters work. (#19)
+- The library lists every recording, newest first, with pictures. (#19)
+- Error messages no longer show private addresses. (#24)
+
+[All code changes since 0.3.3](https://github.com/trevor-viljoen/tablo-web/compare/v0.3.3...v0.4.0)
