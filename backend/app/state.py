@@ -84,14 +84,16 @@ def _local_airing(a: dict) -> dict:
         "genres": ad.get("genres") or [],
         "kind": kind,
         "subtitle": episode.get("title") or event.get("title"),
+        # Only games between teams list them; poker or a "Week 3" recap doesn't
+        "is_game": bool(event.get("teams")),
         "season": episode.get("season_number"),
         "episode": episode.get("number"),
         "program_id": (episode or event or movie).get("tms_id"),
         "first_aired": episode.get("orig_air_date"),
         "release_year": movie.get("release_year"),
-        # Parent series/movie object path; the EPG resolves artwork from
+        # Parent series/movie/sport object path; the EPG resolves artwork from
         # it lazily (image_ids live on that object, not on the airing).
-        "art_path": a.get("series_path") or a.get("movie_path"),
+        "art_path": a.get("series_path") or a.get("movie_path") or a.get("sport_path"),
     }
 
 
@@ -714,6 +716,15 @@ class AppState:
         logo_map, path_to_ident, channel_to_airings, cloud_airing_map, complete = await self._build_grid_enrichment(max_airings=15000)
         rows = [self._assemble_grid_row(c, logo_map, path_to_ident, channel_to_airings, cloud_airing_map) for c in channels]
         return rows, complete
+
+    async def utc_offset(self) -> timedelta:
+        """How far the Tablo's local time is from UTC, or zero if it won't say."""
+        try:
+            zone = (await self.request_device("GET", "/server/location"))["timezone"]
+            return timedelta(seconds=zone["raw_offset"] + zone["dst_offset"])
+        except (*REQUEST_ERRORS, *BAD_DATA) as e:
+            log.warning("Could not read the Tablo's time zone (%s)", describe_error(e))
+            return timedelta()
 
     async def stream_grid_guide_data(self):
         """Async generator for NDJSON grid guide streaming.

@@ -30,36 +30,48 @@ _art_cache: dict[str, tuple[int | None, float]] = {}
 _ART_TTL = 86400  # seconds — 24h; series/movie artwork is effectively static
 
 
+def _names_episode(air: dict) -> bool:
+    """Whether the guide's ID is for one episode. IDs for a whole show end in 0000."""
+    program_id = air.get("program_id") or ""
+    return bool(program_id) and not program_id.endswith("0000")
+
+
+def _is_numbered(air: dict) -> bool:
+    return (air.get("season") or 0) > 0 and (air.get("episode") or 0) > 0
+
+
+def _date_label(air: dict, start: datetime, offset: timedelta) -> str:
+    """The date an episode first aired, or else the day this one airs locally."""
+    if _names_episode(air) and air.get("first_aired"):
+        day = datetime.fromisoformat(air["first_aired"])
+    else:
+        day = start + offset
+    return f"{day:%b} {day.day}, {day.year}"
+
+
 def _add_episode_ids(prog: Element, air: dict, start: datetime) -> None:
-    """Identify an episode so DVRs can record a series and skip repeats.
+    """Identify an episode so DVRs can tell airings apart and skip repeats.
 
     ``dd_progid`` is the guide's own ID: the same for every showing of one
-    episode. News and similar shows only have an ID for the whole show, ending
-    in 0000, so the air time is added to keep their airings apart.
+    episode. News and similar shows only have an ID for the whole show, so the
+    air time is added to keep their airings apart.
 
-    Jellyfin only offers series recording for programs with an episode number,
-    so those without one are numbered by date: season 2026, episode 1228.
+    Apps show the season and episode to viewers, so only real ones are given.
     """
-    program_id = air.get("program_id") or ""
-    names_episode = bool(program_id) and not program_id.endswith("0000")
+    program_id = air.get("program_id")
     if program_id:
-        suffix = "" if names_episode else f".{start:%Y%m%d%H%M}"
+        suffix = "" if _names_episode(air) else f".{start:%Y%m%d%H%M}"
         SubElement(prog, "episode-num", system="dd_progid").text = program_id + suffix
-
-    season, episode = air.get("season") or 0, air.get("episode") or 0
-    if season <= 0 or episode <= 0:
-        if names_episode and air.get("first_aired"):
-            first = datetime.fromisoformat(air["first_aired"])
-            season, episode = first.year, int(f"{first:%m%d}")
-        else:
-            season, episode = start.year, int(f"{start:%m%d%H%M}")
-    # xmltv_ns counts from zero
-    SubElement(prog, "episode-num", system="xmltv_ns").text = f"{season - 1}.{episode - 1}."
+    if _is_numbered(air):
+        # xmltv_ns counts from zero
+        number = f"{air['season'] - 1}.{air['episode'] - 1}."
+        SubElement(prog, "episode-num", system="xmltv_ns").text = number
 
 
 async def _build_epg(base: str) -> tuple[bytes, bool]:
     """Build the XMLTV guide. Returns (xml, complete)."""
     grid, complete = await state.get_epg_guide()
+    offset = await state.utc_offset()
 
     tv = Element("tv", attrib={
         "source-info-name": "Tablo",
@@ -102,9 +114,19 @@ async def _build_epg(base: str) -> tuple[bytes, bool]:
                 is_sport = air.get("kind") == "sportEvent"
 
                 # Element order follows the XMLTV DTD
-                SubElement(prog, "title").text = air.get("title") or "Unknown"
-                if air.get("subtitle"):
-                    SubElement(prog, "sub-title").text = air["subtitle"]
+                title, subtitle = air.get("title") or "Unknown", air.get("subtitle")
+                league = None
+                if air.get("is_game") and subtitle:
+                    # Name a game by its teams. A subtitle would make Jellyfin
+                    # count it as a series, which Swiftfin leaves out of Sports.
+                    league, title, subtitle = title, subtitle, None
+                SubElement(prog, "title").text = title
+                if not (subtitle or is_movie or is_sport or _is_numbered(air)):
+                    # Jellyfin only offers series recording for programs with an
+                    # episode number or a subtitle, so news needs one
+                    subtitle = _date_label(air, start_dt, offset)
+                if subtitle:
+                    SubElement(prog, "sub-title").text = subtitle
                 if air.get("description"):
                     SubElement(prog, "desc").text = air["description"]
                 if is_movie and air.get("release_year"):
@@ -113,6 +135,8 @@ async def _build_epg(base: str) -> tuple[bytes, bool]:
                 extra = "Movie" if is_movie else "Sports" if is_sport else None
                 if extra and extra not in genres:
                     genres.insert(0, extra)
+                if league and league not in genres:
+                    genres.append(league)
                 for genre in genres:
                     SubElement(prog, "category").text = genre
                 # Lazy artwork: Jellyfin resolves this only for programs it
@@ -218,7 +242,7 @@ async def epg_xml(request: Request):
 async def program_art(p: str = Query(...)):
     """Resolve a program's artwork lazily.
 
-    ``p`` is a Tablo series/movie object path (e.g. ``/guide/series/123``).
+    ``p`` is a Tablo series/movie/sport object path (e.g. ``/guide/series/123``).
     The image_id lives on that object; we fetch it (cached 24h) and 302 to the
     Tablo's unauthenticated image port, which Jellyfin can reach on the LAN.
     """
@@ -235,7 +259,7 @@ async def program_art(p: str = Query(...)):
         image_id = None
         try:
             obj = await state.request_device("GET", p)
-            node = obj.get("movie") or obj.get("series") or {}
+            node = obj.get("movie") or obj.get("series") or obj.get("sport") or {}
             for key in ("cover_image", "thumbnail_image", "background_image"):
                 img = node.get(key) or {}
                 if img.get("image_id"):
