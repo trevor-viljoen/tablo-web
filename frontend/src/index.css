@@ -8,16 +8,15 @@
   /* Values are "red green blue", with "/ opacity" where it's part of the color.
      .theme-dark keeps an area dark in every theme, as the video player is. */
   :root, .theme-dark {
+    color-scheme: dark;
+
     --surface: 13 13 20;
     --surface-raised: 19 19 30;
     --surface-overlay: 26 26 40;
 
     --content: 255 255 255;
-    --content-secondary: 255 255 255 / 0.7;
-    --content-tertiary: 255 255 255 / 0.5;
-    --content-muted: 255 255 255 / 0.4;
-    --content-faint: 255 255 255 / 0.3;
-    --content-ghost: 255 255 255 / 0.2;
+    --content-secondary: 255 255 255 / 0.78;
+    --content-muted: 255 255 255 / 0.62;
 
     --fill: 255 255 255 / 0.05;
     --fill-strong: 255 255 255 / 0.1;
@@ -26,17 +25,48 @@
     --line: 255 255 255 / 0.05;
     --line-card: 255 255 255 / 0.08;
     --line-strong: 255 255 255 / 0.1;
-    --line-hover: 255 255 255 / 0.2;
+    --line-control: 255 255 255 / 0.42;
 
-    --accent: 91 138 245;
-    --accent-end: 124 91 245;
+    --accent: 116 156 247;
+    --accent-fill: 62 104 222;
+    --accent-fill-end: 109 79 224;
     --accent-content: 255 255 255;
     --danger: 248 113 113;
-    --danger-fill: 239 68 68;
     --live: 239 68 68;
 
-    --well: 0 0 0;
-    --shade: 0 0 0;
+    --shade: 0 0 0 / 0.6;
+    --scrim: 0 0 0;
+    --scrim-content: 255 255 255;
+  }
+
+  :root[data-theme="light"] {
+    color-scheme: light;
+
+    --surface: 244 245 249;
+    --surface-raised: 255 255 255;
+    --surface-overlay: 236 238 245;
+
+    --content: 20 20 31;
+    --content-secondary: 20 20 31 / 0.82;
+    --content-muted: 20 20 31 / 0.74;
+
+    --fill: 20 20 31 / 0.05;
+    --fill-strong: 20 20 31 / 0.09;
+    --glass: 255 255 255 / 0.75;
+
+    --line: 20 20 31 / 0.08;
+    --line-card: 20 20 31 / 0.12;
+    --line-strong: 20 20 31 / 0.15;
+    --line-control: 20 20 31 / 0.55;
+
+    --accent: 36 80 190;
+    --accent-fill: 47 93 208;
+    --accent-fill-end: 109 79 224;
+    --accent-content: 255 255 255;
+    --danger: 180 30 30;
+    --live: 214 40 40;
+
+    --shade: 20 20 31 / 0.25;
     --scrim: 0 0 0;
     --scrim-content: 255 255 255;
   }
@@ -59,7 +89,7 @@
     box-shadow: 0 0 0 1px rgb(var(--accent) / 0.5), 0 0 32px rgb(var(--accent) / 0.2);
   }
   .accent-gradient {
-    background: linear-gradient(135deg, rgb(var(--accent)), rgb(var(--accent-end)));
+    background: linear-gradient(135deg, rgb(var(--accent-fill)), rgb(var(--accent-fill-end)));
   }
   .accent-haze {
     background: radial-gradient(ellipse at 50% 0%, rgb(var(--accent) / 0.08) 0%, transparent 60%);

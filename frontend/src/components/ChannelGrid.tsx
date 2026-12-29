@@ -208,7 +208,7 @@ export function ChannelGrid({ onLogout }: Props) {
             {/* Search */}
             {activeTab === "live" && (
               <div className="relative order-last w-full sm:order-none sm:w-auto sm:flex-1 sm:max-w-sm">
-                <svg className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-content-ghost"
+                <svg className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-content-muted"
                      fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                 </svg>
@@ -218,8 +218,8 @@ export function ChannelGrid({ onLogout }: Props) {
                   value={filter}
                   onChange={e => setFilter(e.target.value)}
                   placeholder="Search programs, channels..."
-                  className="w-full pl-10 pr-4 h-11 rounded-xl bg-fill border border-line
-                             text-sm placeholder-content/20 focus:outline-none focus:ring-1 focus:ring-accent/40
+                  className="w-full pl-10 pr-4 h-11 rounded-xl bg-fill border border-line-control
+                             text-sm placeholder-content-muted focus:outline-none focus:ring-1 focus:ring-accent
                              focus:bg-fill-strong transition shadow-inner"
                 />
               </div>
@@ -243,13 +243,13 @@ export function ChannelGrid({ onLogout }: Props) {
               <div className="mb-8 flex items-baseline justify-between">
                 <div>
                   <h1 className="text-3xl font-black tracking-tight text-content mb-2 uppercase italic">ON AIR NOW</h1>
-                  <p className="text-content-faint text-sm font-medium tracking-wide uppercase">Browse your local guide and start watching instantly</p>
+                  <p className="text-content-muted text-sm font-medium tracking-wide uppercase">Browse your local guide and start watching instantly</p>
                 </div>
                 <div className="text-right">
-                  <p className="text-2xl font-mono text-accent font-bold">
+                  <p className="text-2xl font-mono text-accent font-bold whitespace-nowrap">
                     {new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                   </p>
-                  <p className="text-[10px] text-content-ghost font-black tracking-widest uppercase">Live Guide</p>
+                  <p className="text-xs text-content-muted font-black tracking-widest uppercase whitespace-nowrap">Live Guide</p>
                 </div>
               </div>
 
@@ -261,8 +261,8 @@ export function ChannelGrid({ onLogout }: Props) {
                     onClick={() => setContentFilter(f.id)}
                     className={`shrink-0 flex items-center gap-1.5 px-4 min-h-11 rounded-full text-xs font-bold tracking-wide transition
                       ${contentFilter === f.id
-                        ? "bg-accent text-accent-content shadow-lg shadow-accent/30"
-                        : "bg-fill text-content-tertiary hover:bg-fill-strong hover:text-content/80 border border-line"
+                        ? "bg-accent-fill text-accent-content shadow-lg shadow-accent/30"
+                        : "bg-fill text-content-secondary hover:bg-fill-strong hover:text-content border border-line"
                       }`}
                   >
                     <span>{f.icon}</span>
@@ -301,7 +301,7 @@ export function ChannelGrid({ onLogout }: Props) {
             <div className="flex flex-col gap-6">
                <div className="mb-4">
                  <h1 className="text-3xl font-black tracking-tight text-content mb-2 uppercase italic">TV GUIDE</h1>
-                 <p className="text-content-faint text-sm font-medium tracking-wide uppercase">Traditional timeline view of all upcoming airings</p>
+                 <p className="text-content-muted text-sm font-medium tracking-wide uppercase">Traditional timeline view of all upcoming airings</p>
                </div>
                <GuideGridView onPlay={handlePlay} />
             </div>
@@ -311,7 +311,7 @@ export function ChannelGrid({ onLogout }: Props) {
             <div className="flex flex-col gap-6">
               <div className="mb-4">
                  <h1 className="text-3xl font-black tracking-tight text-content mb-2 uppercase italic">RECORDINGS</h1>
-                 <p className="text-content-faint text-sm font-medium tracking-wide uppercase">Watch and manage your saved content</p>
+                 <p className="text-content-muted text-sm font-medium tracking-wide uppercase">Watch and manage your saved content</p>
               </div>
               <LibraryView />
             </div>

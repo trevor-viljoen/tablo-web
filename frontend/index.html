@@ -5,6 +5,15 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Tablo Web</title>
+    <script>
+      // Set the theme before anything is drawn, so the page doesn't flash. src/theme.ts takes over after that.
+      (function () {
+        var theme = null
+        try { theme = localStorage.getItem("tablo-theme") } catch (e) { /* storage is blocked */ }
+        var light = theme === "light" || (theme !== "dark" && matchMedia("(prefers-color-scheme: light)").matches)
+        document.documentElement.dataset.theme = light ? "light" : "dark"
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>
