@@ -4,6 +4,14 @@ What changed in each release, for people who run tablo-web. The section for a ve
 
 Releases before 0.4.0 are on the [releases page](https://github.com/trevor-viljoen/tablo-web/releases).
 
+## 0.4.3
+
+### Fixed
+
+- **Leaving while a channel is starting frees its tuner right away.** If you closed the page before the video appeared, the stream could keep running for 10 minutes. (#33)
+
+[All code changes since 0.4.2](https://github.com/trevor-viljoen/tablo-web/compare/v0.4.2...v0.4.3)
+
 ## 0.4.2
 
 ### Fixed
