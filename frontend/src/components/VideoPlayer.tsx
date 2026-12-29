@@ -131,7 +131,7 @@ export function VideoPlayer({ channel, recording, onClose }: Props) {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black flex items-center justify-center"
+      className="theme-dark fixed inset-0 z-50 bg-black text-content flex items-center justify-center"
       onMouseMove={resetHideTimer}
       onClick={resetHideTimer}
     >

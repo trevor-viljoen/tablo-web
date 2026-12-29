@@ -113,7 +113,7 @@ export function GuideGridView({ onPlay }: Props) {
     return (
       <div className="flex flex-col items-center justify-center py-48 gap-4">
         <div className="w-12 h-12 rounded-full border-4 border-accent border-t-transparent animate-spin" />
-        <p className="text-white/40 text-sm font-medium uppercase tracking-widest">Generating Grid...</p>
+        <p className="text-content-muted text-sm font-medium uppercase tracking-widest">Generating Grid...</p>
       </div>
     );
   }
@@ -138,8 +138,8 @@ export function GuideGridView({ onPlay }: Props) {
           onClick={() => setContentFilter(f.id)}
           className={`shrink-0 flex items-center gap-1.5 px-4 min-h-11 rounded-full text-xs font-bold tracking-wide transition
             ${contentFilter === f.id
-              ? "bg-accent text-white shadow-lg shadow-accent/30"
-              : "bg-white/5 text-white/50 hover:bg-white/10 hover:text-white/80 border border-white/5"
+              ? "bg-accent text-accent-content shadow-lg shadow-accent/30"
+              : "bg-fill text-content-tertiary hover:bg-fill-strong hover:text-content/80 border border-line"
             }`}
         >
           <span>{f.icon}</span>
@@ -156,41 +156,41 @@ export function GuideGridView({ onPlay }: Props) {
       role="region"
       aria-label="TV guide"
       tabIndex={0}
-      className="max-h-[70vh] overflow-auto border border-white/5 rounded-3xl bg-surface-raised shadow-2xl"
+      className="max-h-[70vh] overflow-auto border border-line rounded-3xl bg-surface-raised shadow-2xl"
     >
       <div className="relative w-max">
         {/* Time Header */}
-        <div className="flex sticky top-0 z-30 bg-surface-overlay border-b border-white/5">
-          <div className="w-20 sm:w-32 shrink-0 sticky left-0 z-10 bg-surface-overlay border-r border-white/5 flex items-center justify-center">
-            <span className="text-xs font-semibold text-white/70">Channel</span>
+        <div className="flex sticky top-0 z-30 bg-surface-overlay border-b border-line">
+          <div className="w-20 sm:w-32 shrink-0 sticky left-0 z-10 bg-surface-overlay border-r border-line flex items-center justify-center">
+            <span className="text-xs font-semibold text-content-secondary">Channel</span>
           </div>
           <div className="flex relative" style={{ width: TIMELINE_WIDTH }}>
             {hours.map((h, i) => (
-              <div key={i} className="shrink-0 font-mono text-xs font-bold text-white/70 flex items-center px-4 border-r border-white/5 h-10"
+              <div key={i} className="shrink-0 font-mono text-xs font-bold text-content-secondary flex items-center px-4 border-r border-line h-10"
                    style={{ width: HOUR_WIDTH }}>
                 {/* Stays beside the channel column while its hour is in view */}
                 <span className="sticky left-24 sm:left-36">{h}</span>
               </div>
             ))}
             {nowVisible && (
-              <div className="absolute bottom-0 w-2.5 h-2.5 -ml-1 rounded-full bg-red-500 pointer-events-none" style={{ left: nowLeft }} />
+              <div className="absolute bottom-0 w-2.5 h-2.5 -ml-1 rounded-full bg-live pointer-events-none" style={{ left: nowLeft }} />
             )}
           </div>
         </div>
 
         {/* Grid Rows */}
         {filteredGrid.map((ch) => (
-          <div key={ch.identifier} className="flex border-b border-white/5">
+          <div key={ch.identifier} className="flex border-b border-line">
             {/* Channel Info */}
-            <div className="w-20 sm:w-32 shrink-0 sticky left-0 z-20 p-2 sm:p-4 border-r border-white/5 flex flex-col items-center justify-center gap-1 bg-surface-raised">
-              <div className="w-12 h-10 flex items-center justify-center bg-black/30 rounded border border-white/5 p-1">
+            <div className="w-20 sm:w-32 shrink-0 sticky left-0 z-20 p-2 sm:p-4 border-r border-line flex flex-col items-center justify-center gap-1 bg-surface-raised">
+              <div className="w-12 h-10 flex items-center justify-center bg-well/30 rounded border border-line p-1">
                 {ch.logo_url ? (
                   <img src={ch.logo_url} alt={ch.call_sign} className="max-w-full max-h-full object-contain" />
                 ) : (
-                  <span className="text-xs font-bold text-white/70 truncate">{ch.call_sign}</span>
+                  <span className="text-xs font-bold text-content-secondary truncate">{ch.call_sign}</span>
                 )}
               </div>
-              <span className="text-xs font-bold text-white/70 tabular-nums">
+              <span className="text-xs font-bold text-content-secondary tabular-nums">
                 {ch.major > 0 ? `${ch.major}.${ch.minor}` : "FAST"}
               </span>
             </div>
@@ -224,18 +224,18 @@ export function GuideGridView({ onPlay }: Props) {
                   <button
                     key={i}
                     onClick={() => onPlay(ch)}
-                    className="absolute top-2 bottom-2 bg-white/5 hover:bg-white/10 border-l border-white/10 p-3 flex flex-col text-left group transition-colors rounded-sm overflow-hidden"
+                    className="absolute top-2 bottom-2 bg-fill hover:bg-fill-strong border-l border-line-strong p-3 flex flex-col text-left group transition-colors rounded-sm overflow-hidden"
                     style={{ left, width: width - 4 }}
                   >
-                    <p className="text-xs font-bold text-white/90 truncate group-hover:text-accent transition-colors">
+                    <p className="text-xs font-bold text-content/90 truncate group-hover:text-accent transition-colors">
                       {air.title}
                     </p>
-                    <p className="text-xs text-white/70 line-clamp-1 mt-0.5">
+                    <p className="text-xs text-content-secondary line-clamp-1 mt-0.5">
                       {air.description || "Live TV Event"}
                     </p>
                     {/* Per-airing progress bar */}
                     {isOnNow && (
-                      <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-white/5">
+                      <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-fill">
                         <div className="h-full bg-accent/70" style={{ width: `${progress}%` }} />
                       </div>
                     )}
@@ -246,7 +246,7 @@ export function GuideGridView({ onPlay }: Props) {
               {/* Vertical "now" line across the row */}
               {nowVisible && (
                 <div
-                  className="absolute top-0 bottom-0 w-0.5 bg-red-500 pointer-events-none z-10"
+                  className="absolute top-0 bottom-0 w-0.5 bg-live pointer-events-none z-10"
                   style={{ left: nowLeft }}
                 />
               )}
