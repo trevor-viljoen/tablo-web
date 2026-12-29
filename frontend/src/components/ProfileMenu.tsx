@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { api, type AuthStatus } from "../api/tablo";
+import { THEMES, getTheme, setTheme, type Theme } from "../theme";
 import { QUALITIES, getQuality, setQuality, type Quality } from "../api/quality";
 
 interface Props {
@@ -12,6 +13,7 @@ interface Props {
 export function ProfileMenu({ email, devices, activeSid, onLogout }: Props) {
   const [open, setOpen] = useState(false);
   const [quality, setQualityState] = useState(getQuality);
+  const [theme, setThemeState] = useState(getTheme);
   const [generating, setGenerating] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -58,6 +60,11 @@ export function ProfileMenu({ email, devices, activeSid, onLogout }: Props) {
     setQualityState(value);
   };
 
+  const changeTheme = (value: Theme) => {
+    setTheme(value);
+    setThemeState(value);
+  };
+
   const switchDevice = async (sid: string) => {
     await api.selectDevice(sid);
     // Channels, guide and recordings all belong to one Tablo, so start afresh
@@ -73,18 +80,18 @@ export function ProfileMenu({ email, devices, activeSid, onLogout }: Props) {
       <button
         onClick={() => setOpen(v => !v)}
         aria-expanded={open}
-        className="w-11 h-11 rounded-full flex items-center justify-center text-xs font-black text-content-secondary hover:text-content transition border border-line-strong hover:border-line-hover bg-fill hover:bg-fill-strong"
+        className="w-11 h-11 rounded-full flex items-center justify-center text-xs font-black text-content-secondary hover:text-content transition border border-line-strong hover:border-line-control bg-fill hover:bg-fill-strong"
         title="Account"
       >
         {initials}
       </button>
 
       {open && (
-        <div className="absolute right-0 top-12 w-64 rounded-2xl bg-surface-raised border border-line-strong shadow-2xl shadow-shade/60 z-50 overflow-hidden">
+        <div className="absolute right-0 top-12 w-64 rounded-2xl bg-surface-raised border border-line-strong shadow-2xl shadow-shade z-50 overflow-hidden">
           {email && (
             <div className="px-4 py-3 border-b border-line">
-              <p className="text-[10px] font-black text-content-faint uppercase tracking-widest mb-0.5">Signed in as</p>
-              <p className="text-sm font-semibold text-content/80 truncate">{email}</p>
+              <p className="text-xs font-black text-content-muted uppercase tracking-widest mb-0.5">Signed in as</p>
+              <p className="text-sm font-semibold text-content truncate">{email}</p>
             </div>
           )}
 
@@ -95,7 +102,7 @@ export function ProfileMenu({ email, devices, activeSid, onLogout }: Props) {
                 <select
                   value={activeSid ?? ""}
                   onChange={e => void switchDevice(e.target.value)}
-                  className="mt-1 w-full h-11 px-3 rounded-xl bg-surface-overlay border border-line-strong text-sm text-content"
+                  className="mt-1 w-full h-11 px-3 rounded-xl bg-surface-overlay border border-line-control text-sm text-content"
                 >
                   {devices.map(d => <option key={d.sid} value={d.sid}>{d.name}</option>)}
                 </select>
@@ -106,9 +113,19 @@ export function ProfileMenu({ email, devices, activeSid, onLogout }: Props) {
               <select
                 value={quality}
                 onChange={e => changeQuality(e.target.value as Quality)}
-                className="mt-1 w-full h-11 px-3 rounded-xl bg-surface-overlay border border-line-strong text-sm text-content"
+                className="mt-1 w-full h-11 px-3 rounded-xl bg-surface-overlay border border-line-control text-sm text-content"
               >
                 {QUALITIES.map(q => <option key={q.value} value={q.value}>{q.label}</option>)}
+              </select>
+            </label>
+            <label className="block px-3 pt-1 pb-3 text-xs text-content-secondary">
+              Theme
+              <select
+                value={theme}
+                onChange={e => changeTheme(e.target.value as Theme)}
+                className="mt-1 w-full h-11 px-3 rounded-xl bg-surface-overlay border border-line-control text-sm text-content"
+              >
+                {THEMES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
               </select>
             </label>
             <button
@@ -126,7 +143,7 @@ export function ProfileMenu({ email, devices, activeSid, onLogout }: Props) {
 
             <button
               onClick={() => { setOpen(false); onLogout(); }}
-              className="w-full flex items-center gap-3 px-3 min-h-11 rounded-xl text-sm text-danger/80 hover:text-danger hover:bg-danger-fill/10 transition text-left"
+              className="w-full flex items-center gap-3 px-3 min-h-11 rounded-xl text-sm text-danger hover:bg-danger/10 transition text-left"
             >
               <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />

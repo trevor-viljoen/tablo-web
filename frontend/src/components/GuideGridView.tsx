@@ -138,8 +138,8 @@ export function GuideGridView({ onPlay }: Props) {
           onClick={() => setContentFilter(f.id)}
           className={`shrink-0 flex items-center gap-1.5 px-4 min-h-11 rounded-full text-xs font-bold tracking-wide transition
             ${contentFilter === f.id
-              ? "bg-accent text-accent-content shadow-lg shadow-accent/30"
-              : "bg-fill text-content-tertiary hover:bg-fill-strong hover:text-content/80 border border-line"
+              ? "bg-accent-fill text-accent-content shadow-lg shadow-accent/30"
+              : "bg-fill text-content-secondary hover:bg-fill-strong hover:text-content border border-line"
             }`}
         >
           <span>{f.icon}</span>
@@ -183,7 +183,7 @@ export function GuideGridView({ onPlay }: Props) {
           <div key={ch.identifier} className="flex border-b border-line">
             {/* Channel Info */}
             <div className="w-20 sm:w-32 shrink-0 sticky left-0 z-20 p-2 sm:p-4 border-r border-line flex flex-col items-center justify-center gap-1 bg-surface-raised">
-              <div className="w-12 h-10 flex items-center justify-center bg-well/30 rounded border border-line p-1">
+              <div className="w-12 h-10 flex items-center justify-center theme-dark bg-surface rounded border border-line p-1">
                 {ch.logo_url ? (
                   <img src={ch.logo_url} alt={ch.call_sign} className="max-w-full max-h-full object-contain" />
                 ) : (
@@ -227,7 +227,7 @@ export function GuideGridView({ onPlay }: Props) {
                     className="absolute top-2 bottom-2 bg-fill hover:bg-fill-strong border-l border-line-strong p-3 flex flex-col text-left group transition-colors rounded-sm overflow-hidden"
                     style={{ left, width: width - 4 }}
                   >
-                    <p className="text-xs font-bold text-content/90 truncate group-hover:text-accent transition-colors">
+                    <p className="text-xs font-bold text-content truncate group-hover:text-accent transition-colors">
                       {air.title}
                     </p>
                     <p className="text-xs text-content-secondary line-clamp-1 mt-0.5">
@@ -236,7 +236,7 @@ export function GuideGridView({ onPlay }: Props) {
                     {/* Per-airing progress bar */}
                     {isOnNow && (
                       <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-fill">
-                        <div className="h-full bg-accent/70" style={{ width: `${progress}%` }} />
+                        <div className="h-full bg-accent" style={{ width: `${progress}%` }} />
                       </div>
                     )}
                   </button>

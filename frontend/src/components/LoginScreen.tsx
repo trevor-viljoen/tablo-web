@@ -42,7 +42,7 @@ export function LoginScreen({ onSuccess }: Props) {
 
         <form onSubmit={submit} className="space-y-3">
           <div>
-            <label className="text-xs font-medium text-content-tertiary uppercase tracking-wider mb-1.5 block">Email</label>
+            <label className="text-xs font-medium text-content-secondary uppercase tracking-wider mb-1.5 block">Email</label>
             <input
               type="email"
               value={email}
@@ -50,24 +50,24 @@ export function LoginScreen({ onSuccess }: Props) {
               placeholder="you@example.com"
               required
               autoFocus
-              className="w-full px-4 py-3 rounded-xl bg-surface-raised border border-line-card
-                         text-content placeholder-content/25 text-sm
-                         focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent/50
+              className="w-full px-4 py-3 rounded-xl bg-surface-raised border border-line-control
+                         text-content placeholder-content-muted text-sm
+                         focus:outline-none focus:ring-2 focus:ring-accent focus:border-accent
                          transition"
             />
           </div>
 
           <div>
-            <label className="text-xs font-medium text-content-tertiary uppercase tracking-wider mb-1.5 block">Password</label>
+            <label className="text-xs font-medium text-content-secondary uppercase tracking-wider mb-1.5 block">Password</label>
             <input
               type="password"
               value={password}
               onChange={e => setPassword(e.target.value)}
               placeholder="••••••••"
               required
-              className="w-full px-4 py-3 rounded-xl bg-surface-raised border border-line-card
-                         text-content placeholder-content/25 text-sm
-                         focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent/50
+              className="w-full px-4 py-3 rounded-xl bg-surface-raised border border-line-control
+                         text-content placeholder-content-muted text-sm
+                         focus:outline-none focus:ring-2 focus:ring-accent focus:border-accent
                          transition"
             />
           </div>
@@ -92,7 +92,7 @@ export function LoginScreen({ onSuccess }: Props) {
           </button>
         </form>
 
-        <p className="text-center text-content-ghost text-xs mt-8">
+        <p className="text-center text-content-muted text-xs mt-8">
           Uses your Tablo account credentials · Runs entirely on your local network
         </p>
       </div>

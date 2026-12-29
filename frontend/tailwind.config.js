@@ -18,10 +18,7 @@ export default {
         content: {
           DEFAULT: alpha("content"),
           secondary: fixed("content-secondary"),
-          tertiary: fixed("content-tertiary"),
           muted: fixed("content-muted"),
-          faint: fixed("content-faint"),
-          ghost: fixed("content-ghost"),
         },
         // Buttons, fields and tracks that sit on a surface
         fill: { DEFAULT: fixed("fill"), strong: fixed("fill-strong") },
@@ -30,14 +27,14 @@ export default {
           DEFAULT: fixed("line"),
           card: fixed("line-card"),
           strong: fixed("line-strong"),
-          hover: fixed("line-hover"),
+          // Outlines of fields, which need 3:1 contrast
+          control: fixed("line-control"),
         },
-        accent: { DEFAULT: alpha("accent"), content: alpha("accent-content") },
-        danger: { DEFAULT: alpha("danger"), fill: alpha("danger-fill") },
+        // "accent" is for text and marks, "accent-fill" goes behind white labels
+        accent: { DEFAULT: alpha("accent"), fill: alpha("accent-fill"), content: alpha("accent-content") },
+        danger: alpha("danger"),
         live: alpha("live"),
-        // Recessed areas behind logos and pictures
-        well: alpha("well"),
-        shade: alpha("shade"),
+        shade: fixed("shade"),
         // Labels on top of pictures
         scrim: { DEFAULT: alpha("scrim"), content: alpha("scrim-content") },
       },
