@@ -244,9 +244,20 @@ class LiveTranscode(Transcode):
         # FFmpeg needs a few seconds to produce the first segment
         for _ in range(20):
             if path.exists():
-                return path.read_text()
+                return self._without_leading_break(path.read_text())
             await asyncio.sleep(0.5)
         return None
+
+    @staticmethod
+    def _without_leading_break(playlist: str) -> str:
+        """Drop a discontinuity marker that comes before the first segment.
+
+        FFmpeg's append_list writes one even for a new stream, and iPhones and
+        iPads then stop after that segment. Markers further down are real: they
+        show where FFmpeg was restarted.
+        """
+        head, segment, rest = playlist.partition("#EXTINF")
+        return head.replace("#EXT-X-DISCONTINUITY\n", "") + segment + rest
 
     async def segment(self, number: str) -> Path | None:
         path = self.dir / f"{number}.ts"

@@ -196,6 +196,21 @@ async def test_live_transcode_keeps_going_when_ffmpeg_exits(monkeypatch, tmp_pat
     await transcode.stop()
 
 
+@pytest.mark.anyio
+async def test_live_playlist_never_starts_with_a_discontinuity(monkeypatch, tmp_path):
+    """iPhones stop after a first segment marked as a discontinuity."""
+    monkeypatch.setattr(streaming, "TRANSCODE_DIR", tmp_path)
+    stream = TabloStream(channel_identifier="c1", playlist_url="http://192.0.2.10/pl.m3u8")
+    transcode = LiveTranscode(Source(stream, DEVICE), "standard")
+    marker = "#EXT-X-DISCONTINUITY\n"
+    head, first = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n", "#EXTINF:6.006000,\n000.ts\n"
+    # FFmpeg was restarted before this one, so its marker has to stay
+    restarted = marker + "#EXTINF:6.006000,\n001.ts\n"
+    (transcode.dir / "playlist.m3u8").write_text(head + marker + first + restarted)
+    assert await transcode.playlist() == head + first + restarted
+    await transcode.stop()
+
+
 async def _recording(streams, duration=6000) -> RecordingTranscode:
     _, viewer = await streams.open_recording(DEVICE, RECORDING, duration, "standard")
     return viewer.transcode
