@@ -24,14 +24,23 @@ A modern, responsive web application for your Tablo (Gen 4) devices. Built with 
 |---|---|
 | ![Login](docs/screenshots/login.png) | ![Profile menu](docs/screenshots/profile-menu.png) |
 
+| Library | Light theme |
+|---|---|
+| ![Library](docs/screenshots/library.png) | ![Light theme](docs/screenshots/light-theme.png) |
+
+*Channels and programs shown are made-up examples.*
+
 ---
 
 ## Features
 
 - **Live TV Streaming:** Smart transcoding (via FFmpeg) for high-compatibility browser playback.
 - **Traditional Guide:** A full timeline/grid view of upcoming programs.
-- **Library Management:** Browse and watch your recordings directly in the browser.
-- **Auto-Discovery:** Automatically finds and connects to your Tablo devices on the local network.
+- **Recordings:** Browse your recordings and play them in the browser, skipping to any point.
+- **Shared Tuners:** People watching the same channel use one tuner, including across the browser, Plex and Jellyfin.
+- **Video Quality:** Choose Data saver (480p), Standard or High on each device.
+- **Light and Dark Themes:** Follow your device's setting, or choose one in the account menu.
+- **Auto-Discovery:** Automatically finds and connects to your Tablo devices on the local network. If you have several, switch between them in the account menu.
 - **Plex & Jellyfin Live TV:** HDHomeRun emulation — add tablo-web as a Live TV tuner in Plex or Jellyfin with full XMLTV EPG.
 - **Containerized:** Easy deployment using Docker or Podman, with pre-built images on GHCR.
 
@@ -69,6 +78,21 @@ A modern, responsive web application for your Tablo (Gen 4) devices. Built with 
 
 4. **Login:**
    Use your Tablo account email and password to authenticate.
+
+### Updating
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+This gets the newest release. See [what changed](CHANGELOG.md) first. To choose which version you run, change the tag on both images in `docker-compose.yml`:
+
+| Tag | What you get |
+|---|---|
+| `latest` | The newest release |
+| `0.4.0` | Exactly that release. Image tags have no "v". |
+| `edge` | Every change as soon as it's merged, before it's released |
 
 ### Option B — Build from source
 
@@ -138,7 +162,7 @@ tablo-web exposes an HDHomeRun-compatible tuner interface so Plex and Jellyfin c
 
 If you encounter a bug, please follow these steps to help us diagnose the issue:
 
-1. **Generate a debug report** — click the profile icon in the top-right corner of the app, then choose **Download Debug Report**. This creates a `tablo-debug-<timestamp>.json` file containing server diagnostics and browser info. It contains no passwords or personal information.
+1. **Generate a debug report** — click the profile icon in the top-right corner of the app, then choose **Download Debug Report**. This creates a `tablo-debug-<timestamp>.json` file containing server diagnostics and browser info. It doesn't include your password, but it does include your Tablo's name and ID and recent server log lines, so read it before posting it.
 
 2. **Open an issue** on [GitHub Issues](https://github.com/trevor-viljoen/tablo-web/issues) and include:
    - A clear description of what happened and what you expected.
@@ -147,6 +171,12 @@ If you encounter a bug, please follow these steps to help us diagnose the issue:
    - The debug report JSON file attached to the issue.
 
 3. **Browser console logs** — if the app shows an error, open your browser's developer tools (F12), go to the **Console** tab, and copy any red error messages into the issue.
+
+---
+
+## Releases
+
+[CHANGELOG.md](CHANGELOG.md) lists what changed in each version. Maintainers: see [Releasing](docs/RELEASING.md).
 
 ---
 

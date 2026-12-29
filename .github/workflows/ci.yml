@@ -76,7 +76,7 @@ jobs:
           images: ghcr.io/${{ github.repository }}-backend
           tags: |
             type=sha,prefix=sha-,format=short
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=raw,value=edge,enable=${{ github.ref == 'refs/heads/main' }}
 
       - name: Frontend metadata
         id: meta-frontend
@@ -85,7 +85,7 @@ jobs:
           images: ghcr.io/${{ github.repository }}-frontend
           tags: |
             type=sha,prefix=sha-,format=short
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=raw,value=edge,enable=${{ github.ref == 'refs/heads/main' }}
 
       - name: Build and push backend image
         uses: docker/build-push-action@v5
