@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { api, type GridChannel } from "../api/tablo";
 import { GuideGridView } from "../components/GuideGridView";
 
@@ -80,7 +80,10 @@ describe("guide playback selection (#12)", () => {
       configurable: true, value(this: HTMLDialogElement) { this.setAttribute("open", ""); },
     });
     Object.defineProperty(HTMLDialogElement.prototype, "close", {
-      configurable: true, value(this: HTMLDialogElement) { this.removeAttribute("open"); },
+      configurable: true, value(this: HTMLDialogElement) {
+        this.removeAttribute("open");
+        fireEvent(this, new Event("close"));
+      },
     });
   });
   afterEach(() => {
@@ -117,6 +120,15 @@ describe("guide playback selection (#12)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Watch channel now" }));
     expect(play).toHaveBeenCalledExactlyOnceWith(second);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("can open details again after the browser closes them itself", async () => {
+    await setup();
+    fireEvent.click(screen.getByRole("button", { name: /Later/ }));
+    screen.getByRole<HTMLDialogElement>("dialog").close();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: /Tomorrow preview/ }));
+    expect(screen.getByRole("dialog", { name: "Tomorrow preview" }).hasAttribute("open")).toBe(true);
   });
 
   it("plays only from the exact start through strictly before the end, using click time", async () => {

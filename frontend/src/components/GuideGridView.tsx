@@ -66,8 +66,12 @@ function AiringDetails({ selection, onClose, onPlay }: {
     return () => { if (dialog?.open) dialog.close(); };
   }, []);
 
-  const close = () => {
-    ref.current?.close();
+  const close = () => ref.current?.close();
+
+  // Runs however the dialog was closed, including by the browser itself
+  const closed = () => {
+    // React's development mode closes and reopens it while mounting
+    if (ref.current?.open) return;
     onClose();
     if (trigger.isConnected) trigger.focus();
   };
@@ -79,7 +83,7 @@ function AiringDetails({ selection, onClose, onPlay }: {
 
   return (
     <dialog ref={ref} aria-labelledby={titleId}
-      onCancel={event => { event.preventDefault(); close(); }}
+      onClose={closed}
       className="m-auto w-11/12 max-w-md rounded-2xl border border-line bg-surface-raised p-5 text-content shadow-xl backdrop:bg-scrim/60">
       <p className="text-xs font-semibold text-content-secondary">
         {state === "future" ? "Upcoming" : state === "past" ? "Already ended" : "Schedule unavailable"}
@@ -88,7 +92,7 @@ function AiringDetails({ selection, onClose, onPlay }: {
       <p className="mt-1 text-sm text-content-secondary">{channel.display_name || channel.call_sign} · {time}</p>
       {airing.description && <p className="mt-3 text-sm">{airing.description}</p>}
       <p className="mt-3 text-sm text-content-secondary">
-        This selection is not airing now. Watching the channel plays its current live programme.
+        This selection is not airing now. Watching the channel plays its current live program.
       </p>
       <div className="mt-5 flex flex-wrap justify-end gap-2">
         <button ref={closeRef} type="button" onClick={close}

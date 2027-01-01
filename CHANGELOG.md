@@ -4,6 +4,12 @@ What changed in each release, for people who run tablo-web. The section for a ve
 
 Releases before 0.4.0 are on the [releases page](https://github.com/trevor-viljoen/tablo-web/releases).
 
+## Unreleased
+
+### Easier to use
+
+- **Picking a show in the guide that isn't on now opens its details.** Before, it played whatever was on that channel. You can still start the channel from there. Thank you to [daichunghy](https://github.com/daichunghy). (#34)
+
 ## 0.4.3
 
 ### Fixed
