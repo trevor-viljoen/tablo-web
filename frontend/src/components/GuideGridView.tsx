@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useId } from "react";
 import { api, type GridChannel, type Program } from "../api/tablo";
 import { StatusMessage } from "./StatusMessage";
 
@@ -35,6 +35,73 @@ function channelMatchesFilter(ch: GridChannel, f: ContentFilter): boolean {
   if (f === "ota")  return ch.kind === "ota";
   if (f === "fast") return ch.kind === "ott";
   return ch.airings.some(a => airingMatchesFilter(a, f));
+}
+
+/** A guide tile is live only during its half-open time interval. */
+function airingState(air: Program, instant: number): "live" | "future" | "past" | "unknown" {
+  const start = Date.parse(air.start);
+  const end = start + air.duration * 1000;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || air.duration <= 0) return "unknown";
+  if (instant < start) return "future";
+  if (instant >= end) return "past";
+  return "live";
+}
+
+type Selection = { channel: GridChannel; airing: Program; state: "future" | "past" | "unknown"; trigger: HTMLButtonElement };
+
+function AiringDetails({ selection, onClose, onPlay }: {
+  selection: Selection;
+  onClose: () => void;
+  onPlay: (channel: GridChannel) => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const titleId = useId();
+  const { channel, airing, state, trigger } = selection;
+
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    closeRef.current?.focus();
+    return () => { if (dialog?.open) dialog.close(); };
+  }, []);
+
+  const close = () => {
+    ref.current?.close();
+    onClose();
+    if (trigger.isConnected) trigger.focus();
+  };
+
+  const start = new Date(airing.start);
+  const time = Number.isFinite(start.getTime())
+    ? start.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })
+    : "Time unavailable";
+
+  return (
+    <dialog ref={ref} aria-labelledby={titleId}
+      onCancel={event => { event.preventDefault(); close(); }}
+      className="m-auto w-11/12 max-w-md rounded-2xl border border-line bg-surface-raised p-5 text-content shadow-xl backdrop:bg-scrim/60">
+      <p className="text-xs font-semibold text-content-secondary">
+        {state === "future" ? "Upcoming" : state === "past" ? "Already ended" : "Schedule unavailable"}
+      </p>
+      <h2 id={titleId} className="mt-1 text-lg font-bold">{airing.title || "Program details"}</h2>
+      <p className="mt-1 text-sm text-content-secondary">{channel.display_name || channel.call_sign} · {time}</p>
+      {airing.description && <p className="mt-3 text-sm">{airing.description}</p>}
+      <p className="mt-3 text-sm text-content-secondary">
+        This selection is not airing now. Watching the channel plays its current live programme.
+      </p>
+      <div className="mt-5 flex flex-wrap justify-end gap-2">
+        <button ref={closeRef} type="button" onClick={close}
+          className="min-h-11 rounded-lg border border-line px-4 text-sm font-semibold hover:bg-fill">
+          Close
+        </button>
+        <button type="button" onClick={() => { close(); onPlay(channel); }}
+          className="min-h-11 rounded-lg bg-accent-fill px-4 text-sm font-semibold text-accent-content">
+          Watch channel now
+        </button>
+      </div>
+    </dialog>
+  );
 }
 
 function useGridStream() {
@@ -81,6 +148,7 @@ export function GuideGridView({ onPlay }: Props) {
   const { grid, loading: isLoading, failed, retry } = useGridStream();
   const [now, setNow] = useState(() => Date.now());
   const [contentFilter, setContentFilter] = useState<ContentFilter>("all");
+  const [selection, setSelection] = useState<Selection | null>(null);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 60_000);
@@ -218,12 +286,17 @@ export function GuideGridView({ onPlay }: Props) {
                 const progress = air.duration > 0
                   ? Math.max(0, Math.min(100, ((now - airStart) / (air.duration * 1000)) * 100))
                   : 0;
-                const isOnNow = progress > 0 && progress < 100;
+                const isOnNow = airingState(air, now) === "live";
 
                 return (
                   <button
                     key={i}
-                    onClick={() => onPlay(ch)}
+                    onClick={event => {
+                      // The displayed minute tick may be stale at an airing boundary.
+                      const state = airingState(air, Date.now());
+                      if (state === "live") onPlay(ch);
+                      else setSelection({ channel: ch, airing: air, state, trigger: event.currentTarget });
+                    }}
                     className="absolute top-2 bottom-2 bg-fill hover:bg-fill-strong border-l border-line-strong p-3 flex flex-col text-left group transition-colors rounded-sm overflow-hidden"
                     style={{ left, width: width - 4 }}
                   >
@@ -255,6 +328,9 @@ export function GuideGridView({ onPlay }: Props) {
         ))}
       </div>
     </div>
+    )}
+    {selection && (
+      <AiringDetails selection={selection} onClose={() => setSelection(null)} onPlay={onPlay} />
     )}
     </div>
   );

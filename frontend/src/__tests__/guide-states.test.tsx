@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { api, type GridChannel } from "../api/tablo";
 import { GuideGridView } from "../components/GuideGridView";
@@ -47,5 +47,90 @@ describe("GuideGridView", () => {
     render(<GuideGridView onPlay={() => {}} />);
     await screen.findByText("On now");
     expect(screen.queryByText("Much later")).toBeNull();
+  });
+});
+
+describe("guide playback selection (#12)", () => {
+  const now = new Date("2026-12-31T12:30:00");
+  const airing = (title: string, start: number, duration: number) => ({
+    title, description: `Description of ${title}`,
+    start: new Date(now.getTime() + start * 60_000).toISOString(), duration,
+  });
+  const first: GridChannel = {
+    ...channel,
+    airings: [
+      airing("Earlier", -30, 1800),
+      airing("Live", 0, 1800),
+      airing("Later", 30, 3600),
+    ],
+  };
+  const second: GridChannel = {
+    ...channel, identifier: "c2", call_sign: "WXYZ", display_name: "XYZ",
+    airings: [airing("Tomorrow preview", 60, 1800)],
+  };
+
+  // jsdom does not implement the native dialog methods. The browser smoke
+  // verifies actual modality, keyboard containment and focus restoration.
+  const dialogMethods = {
+    showModal: Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal"),
+    close: Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "close"),
+  };
+  beforeEach(() => {
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+      configurable: true, value(this: HTMLDialogElement) { this.setAttribute("open", ""); },
+    });
+    Object.defineProperty(HTMLDialogElement.prototype, "close", {
+      configurable: true, value(this: HTMLDialogElement) { this.removeAttribute("open"); },
+    });
+  });
+  afterEach(() => {
+    cleanup(); vi.restoreAllMocks(); vi.useRealTimers();
+    for (const [name, descriptor] of Object.entries(dialogMethods)) {
+      if (descriptor) Object.defineProperty(HTMLDialogElement.prototype, name, descriptor);
+      else Reflect.deleteProperty(HTMLDialogElement.prototype, name);
+    }
+  });
+
+  async function setup() {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
+    vi.spyOn(api, "guideGridStream").mockImplementation(() => rows(first, second));
+    const play = vi.fn();
+    render(<GuideGridView onPlay={play} />);
+    await screen.findByRole("button", { name: /Later/ });
+    return play;
+  }
+
+  it("opens future details instead of playing; cancel and explicit live playback preserve channel identity", async () => {
+    const play = await setup();
+    const future = screen.getByRole("button", { name: /Later/ });
+    future.focus();
+    fireEvent.click(future);
+    expect(play).not.toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog", { name: "Later" });
+    expect(dialog.textContent).toContain("Description of Later");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(future);
+    expect(play).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Tomorrow preview/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Watch channel now" }));
+    expect(play).toHaveBeenCalledExactlyOnceWith(second);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("plays only from the exact start through strictly before the end, using click time", async () => {
+    const play = await setup();
+    fireEvent.click(screen.getByRole("button", { name: /Live/ }));
+    expect(play).toHaveBeenCalledExactlyOnceWith(first);
+    play.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: /Earlier/ }));
+    expect(play).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Earlier" }).textContent).toContain("Already ended");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    // Date changes but the minute refresh hasn't fired: click-time still wins.
+    vi.setSystemTime(now.getTime() + 30 * 60_000);
+    fireEvent.click(screen.getByRole("button", { name: /Later/ }));
+    expect(play).toHaveBeenCalledExactlyOnceWith(first);
   });
 });
