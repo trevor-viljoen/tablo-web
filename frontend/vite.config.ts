@@ -11,6 +11,7 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: true,
+    setupFiles: './src/test-setup.ts',
     // Tests read the theme colors from here; other stylesheets stay empty
     css: { include: [/index\.css/] },
   },
