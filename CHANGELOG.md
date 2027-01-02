@@ -11,6 +11,7 @@ Releases before 0.4.0 are on the [releases page](https://github.com/trevor-viljo
 - **Tapping the video only shows the controls.** Before, a tap could mute the video or close the player by hitting a button you couldn't see. (#14)
 - **The Close button comes back on recordings.** On a touchscreen, tapping a playing recording didn't bring it back. (#14)
 - **The player works with a keyboard.** Tab stays on the player's controls, which stay visible while you use them, and closing it returns you to the channel you picked. (#14)
+- **Channels with no signal say so.** The player shows "No signal on this channel" instead of "HTTP 503", and the log records the channel number and the reason any channel didn't open. Jellyfin and Plex may still show their own message.
 
 ## 0.4.4
 

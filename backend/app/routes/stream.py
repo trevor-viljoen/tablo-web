@@ -14,7 +14,14 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
 from ..state import state
-from ..streaming import QUALITIES, RECORDING_PATH, TRANSCODE_DIR, Viewer, describe_error
+from ..streaming import (
+    QUALITIES,
+    RECORDING_PATH,
+    TRANSCODE_DIR,
+    TabloUnavailable,
+    Viewer,
+    describe_error,
+)
 
 router = APIRouter(tags=["stream"])
 
@@ -133,6 +140,8 @@ async def start_stream(
         session_id, viewer = await state.streams.open_channel(state.require_device(), identifier)
     except RuntimeError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    except TabloUnavailable as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Stream error: {describe_error(e)}") from e
 
