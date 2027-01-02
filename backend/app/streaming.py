@@ -71,7 +71,27 @@ def describe_error(e: Exception) -> str:
         return str(e)
     # Both httpx and requests keep the reply here
     status = getattr(getattr(e, "response", None), "status_code", None)
-    return f"HTTP {status}" if status else type(e).__name__
+    if not status:
+        return type(e).__name__
+    reason = tablo_reason(e)
+    return f"HTTP {status}, {reason}" if reason else f"HTTP {status}"
+
+
+def tablo_reason(e: Exception) -> str | None:
+    """The code a Tablo gives for refusing a request, such as no_signal_lock."""
+    try:
+        reason = e.response.json()["error"]["details"]
+    except (AttributeError, KeyError, TypeError, ValueError, httpx.StreamError):
+        return None
+    # Only a plain code: other text could hold something private
+    return reason if isinstance(reason, str) and re.fullmatch(r"[a-z_]{1,40}", reason) else None
+
+
+def channel_number(identifier: str) -> str:
+    """"channel 4.1" for S12345_004_01. Logs end up in public bug reports, and
+    the rest of the identifier says which station it is."""
+    found = re.fullmatch(r"\w+_(\d{1,4})_(\d{1,4})", identifier, re.ASCII)
+    return f"channel {int(found[1])}.{int(found[2])}" if found else "a streaming channel"
 
 
 def encode_args(quality: str) -> list[str]:
@@ -389,7 +409,13 @@ class StreamManager:
                 None,
             )
             if source is None:
-                stream = await asyncio.to_thread(TabloClient(device).watch, identifier)
+                try:
+                    stream = await asyncio.to_thread(TabloClient(device).watch, identifier)
+                except Exception as e:
+                    log.warning("Could not open %s (%s)", channel_number(identifier), describe_error(e))
+                    if tablo_reason(e) == "no_signal_lock":
+                        raise TabloUnavailable("No signal on this channel") from None
+                    raise
                 source = Source(stream, device, channel=identifier)
             return self._add_viewer(source)
 

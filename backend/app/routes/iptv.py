@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response, StreamingResponse
 
 from ..state import BAD_DATA, REQUEST_ERRORS, TABLO_IMAGE_PORT, state
-from ..streaming import FFMPEG_INPUT, Runner, describe_error
+from ..streaming import FFMPEG_INPUT, Runner, TabloUnavailable, describe_error
 
 router = APIRouter(prefix="/api/iptv", tags=["iptv"])
 
@@ -403,6 +403,8 @@ async def live_stream(identifier: str, request: Request):
         viewer_id, viewer = await state.streams.open_channel(state.require_device(), identifier)
     except RuntimeError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    except TabloUnavailable as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Stream error: {describe_error(e)}") from e
 
