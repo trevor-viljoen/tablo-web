@@ -4,6 +4,14 @@ What changed in each release, for people who run tablo-web. The section for a ve
 
 Releases before 0.4.0 are on the [releases page](https://github.com/trevor-viljoen/tablo-web/releases).
 
+## Unreleased
+
+### Easier to use
+
+- **Tapping the video only shows the controls.** Before, a tap could mute the video or close the player by hitting a button you couldn't see. (#14)
+- **The Close button comes back on recordings.** On a touchscreen, tapping a playing recording didn't bring it back. (#14)
+- **The player works with a keyboard.** Tab stays on the player's controls, which stay visible while you use them, and closing it returns you to the channel you picked. (#14)
+
 ## 0.4.4
 
 ### Easier to use

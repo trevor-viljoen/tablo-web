@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useCallback } from "react";
 import { usePlayer } from "../hooks/usePlayer";
 import { api } from "../api/tablo";
 import type { Channel, Recording } from "../api/tablo";
@@ -20,12 +20,25 @@ export function VideoPlayer({ channel, recording, onClose }: Props) {
   const [muted, setMuted] = useState(!recording);
   const [volume, setVolume] = useState(1);
   const hideTimer = useRef<ReturnType<typeof setTimeout>>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const controlsRef = useRef<HTMLDivElement>(null);
+  const pressedWhileHidden = useRef(false);
 
   const combinedError = apiError || playerError;
 
   const channelId = channel?.identifier;
   const channelKind = channel?.kind;
   const recordingPath = recording?.path;
+
+  // As a modal, the browser keeps focus in here, and gives it back to the channel
+  // afterward. A layout effect, because that only works before it's removed.
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current!;
+    dialog.showModal();
+    // Not a button: a focused control would stay on screen over the video
+    dialog.focus();
+    return () => dialog.close();
+  }, []);
 
   // Start stream on mount
   useEffect(() => {
@@ -106,21 +119,42 @@ export function VideoPlayer({ channel, recording, onClose }: Props) {
   }, []);
 
   // Auto-hide controls
-  const resetHideTimer = useCallback(() => {
-    setShowControls(true);
+  const startHideTimer = useCallback(() => {
     if (hideTimer.current) clearTimeout(hideTimer.current);
-    hideTimer.current = setTimeout(() => setShowControls(false), 3500);
+    hideTimer.current = setTimeout(() => {
+      // Someone using the keyboard needs to see where they are
+      if (!controlsRef.current?.querySelector(":focus-visible")) setShowControls(false);
+    }, 3500);
   }, []);
 
+  const resetHideTimer = useCallback(() => {
+    setShowControls(true);
+    startHideTimer();
+  }, [startHideTimer]);
+
   useEffect(() => {
-    const timer = setTimeout(() => setShowControls(false), 3500);
-    return () => clearTimeout(timer);
-  }, []);
+    startHideTimer();
+    return () => { if (hideTimer.current) clearTimeout(hideTimer.current); };
+  }, [startHideTimer]);
+
+  // A tap that reveals the controls must not also press one. Hidden controls
+  // ignore taps, but a browser may aim the click again once they have appeared.
+  const ignoreRevealingTap = (e: React.MouseEvent) => {
+    const revealing = pressedWhileHidden.current;
+    pressedWhileHidden.current = false;
+    // A click from the keyboard or a screen reader has no detail, and always counts
+    if (revealing && e.detail > 0 && controlsRef.current?.contains(e.target as Node)) {
+      e.stopPropagation();
+      e.preventDefault();
+      resetHideTimer();
+    }
+  };
 
   // Keyboard shortcuts
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape" || e.key === "q") onClose();
+      // Escape closes the dialog by itself
+      if (e.key === "q") onClose();
       if (e.key === "f") enterFullscreen();
       if (e.key === "m") toggleMute();
       resetHideTimer();
@@ -130,9 +164,19 @@ export function VideoPlayer({ channel, recording, onClose }: Props) {
   }, [onClose, enterFullscreen, toggleMute, resetHideTimer]);
 
   return (
-    <div
-      className="theme-dark fixed inset-0 z-50 bg-black text-content flex items-center justify-center"
-      onMouseMove={resetHideTimer}
+    <dialog
+      ref={dialogRef}
+      tabIndex={-1}
+      aria-label={`Playing ${recording ? recording.title || "a recording" : channel.display_name}`}
+      // React's development mode closes and reopens it while mounting
+      onClose={() => { if (!dialogRef.current?.open) onClose(); }}
+      className="theme-dark fixed inset-0 z-50 m-0 h-full w-full max-h-none max-w-none overflow-hidden bg-black text-content flex items-center justify-center focus:outline-none"
+      // Touches wait for the click, when the tap is over
+      onPointerMove={e => { if (e.pointerType !== "touch") resetHideTimer(); }}
+      onPointerDownCapture={() => { pressedWhileHidden.current = !showControls; }}
+      // The browser's own controls, on recordings, may keep the click to themselves
+      onPointerUp={recording && resetHideTimer}
+      onClickCapture={ignoreRevealingTap}
       onClick={resetHideTimer}
     >
       {/* Live video starts muted so browsers allow autoplay; the user can unmute.
@@ -168,12 +212,15 @@ export function VideoPlayer({ channel, recording, onClose }: Props) {
 
       {/* Controls overlay */}
       <div
+        ref={controlsRef}
+        onFocus={resetHideTimer}
+        onBlur={resetHideTimer}
         className={`absolute inset-0 flex flex-col justify-between p-6 transition-opacity duration-300 pointer-events-none
           ${showControls ? "opacity-100" : "opacity-0"}`}
         style={{ background: `linear-gradient(to bottom, rgba(0,0,0,0.7) 0%, transparent 30%${recording ? "" : ", transparent 70%, rgba(0,0,0,0.8) 100%"})` }}
       >
         {/* Top bar */}
-        <div className="flex items-center justify-between pointer-events-auto">
+        <div className={`flex items-center justify-between ${showControls ? "pointer-events-auto" : ""}`}>
           <div>
             <p className="text-xs font-semibold tracking-widest text-white/50 uppercase mb-0.5">{recording ? "Recording" : channel.network || channel.kind.toUpperCase()}</p>
             <p className="text-2xl font-bold">{recording ? recording.title || "Untitled Recording" : channel.display_name}</p>
@@ -190,7 +237,7 @@ export function VideoPlayer({ channel, recording, onClose }: Props) {
         </div>
 
         {/* Bottom bar */}
-        {!recording && <div className="flex items-center justify-between pointer-events-auto">
+        {!recording && <div className={`flex items-center justify-between ${showControls ? "pointer-events-auto" : ""}`}>
           <div className="flex items-center gap-3">
             <div className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
             <span className="text-sm font-medium text-white/80">LIVE</span>
@@ -244,6 +291,6 @@ export function VideoPlayer({ channel, recording, onClose }: Props) {
           </div>
         </div>}
       </div>
-    </div>
+    </dialog>
   );
 }
